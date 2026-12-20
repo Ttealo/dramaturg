@@ -304,3 +304,30 @@ export function trimLedgers(messages, tags, keep = 5) {
   }
   return out;
 }
+
+// 글 속에서 <tag …>…</tag>(또는 <tag … />)를 모두 찾는다. 따옴표 안의 >는 건너뛴다. 예시 호출 미리 보기용.
+export function findTags(text, tag) {
+  const src = String(text || '');
+  if (!TAG_NAME_RE.test(tag)) return [];
+  const open = new RegExp(`<${tag}(?![\\w-])((?:"[^"]*"|'[^']*'|[^'">])*?)(/?)>`, 'gi');
+  const out = [];
+  let m;
+  while ((m = open.exec(src))) {
+    const start = m.index;
+    const selfClosing = m[2] === '/';
+    let end = open.lastIndex;
+    let inner = '';
+    if (!selfClosing) {
+      const close = new RegExp(`</${tag}\\s*>`, 'gi');
+      close.lastIndex = end;
+      const c = close.exec(src);
+      if (!c) { out.push({ fullMatch: src.slice(start, end), inner: '', selfClosing: false, unclosed: true }); continue; }
+      inner = src.slice(end, c.index);
+      end = close.lastIndex;
+      open.lastIndex = end;
+    }
+    const fullMatch = src.slice(start, end);
+    out.push({ fullMatch, inner, selfClosing, unclosed: false });
+  }
+  return out;
+}

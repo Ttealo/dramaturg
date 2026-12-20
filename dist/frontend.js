@@ -305,6 +305,33 @@ export function trimLedgers(messages, tags, keep = 5) {
   return out;
 }
 
+// 글 속에서 <tag …>…</tag>(또는 <tag … />)를 모두 찾는다. 따옴표 안의 >는 건너뛴다. 예시 호출 미리 보기용.
+export function findTags(text, tag) {
+  const src = String(text || '');
+  if (!TAG_NAME_RE.test(tag)) return [];
+  const open = new RegExp(`<${tag}(?![\\w-])((?:"[^"]*"|'[^']*'|[^'">])*?)(/?)>`, 'gi');
+  const out = [];
+  let m;
+  while ((m = open.exec(src))) {
+    const start = m.index;
+    const selfClosing = m[2] === '/';
+    let end = open.lastIndex;
+    let inner = '';
+    if (!selfClosing) {
+      const close = new RegExp(`</${tag}\\s*>`, 'gi');
+      close.lastIndex = end;
+      const c = close.exec(src);
+      if (!c) { out.push({ fullMatch: src.slice(start, end), inner: '', selfClosing: false, unclosed: true }); continue; }
+      inner = src.slice(end, c.index);
+      end = close.lastIndex;
+      open.lastIndex = end;
+    }
+    const fullMatch = src.slice(start, end);
+    out.push({ fullMatch, inner, selfClosing, unclosed: false });
+  }
+  return out;
+}
+
 
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
 const CSS = `
@@ -400,6 +427,8 @@ export function setup(ctx) {
   let setDraft = null, setOrig = '';   // 고치는 중인 묶음
   let jsxDraft = null, jsxOrig = '';   // 고치는 중인 보관함 JSX
   let openItem = '';                    // 묶음 편집에서 펼친 항목 (k0, g1 …)
+  let previewSetId = '';                // 목록에서 미리 보는 묶음
+  let lastPreview = null;               // 지금 그려진 미리 보기 칸
   let cmpPreviewOff = null; // 미리 보기 지우는 함수
   let status = { text: '', error: false };
   let seq = 0;
@@ -429,6 +458,7 @@ export function setup(ctx) {
   }
 
   function render() {
+    cmpPreviewOff?.(); cmpPreviewOff = null;
     root.replaceChildren();
     if (!chatId) { root.append(el('div', { class: 'dmt-muted', text: '채팅을 열면 설정이 보입니다.' })); return; }
     if (!data) { root.append(el('div', { class: 'dmt-muted', text: '불러오는 중…' })); return; }
@@ -535,20 +565,40 @@ export function setup(ctx) {
     const code = k.source === 'link' ? libJsx(k.jsxId)?.code || '' : k.code;
     const tag = k.source === 'link' ? libJsx(k.jsxId)?.tag || '' : k.tag;
     const auto = TAG_NAME_RE.test(tag) ? formatLine(tag, propsFromCode(code), usesBody(code)) : '';
-    return { code, tag, auto };
+    const examples = k.examples || (k.source === 'link' ? libJsx(k.jsxId)?.examples || '' : '');
+    return { code, tag, auto, examples, formatLine: k.formatLine || auto };
   };
-  const previewBox = (getComp) => {
-    const box = el('div', { class: 'dmt-preview' }, [el('span', { class: 'dmt-muted', text: '「미리 보기」를 누르면 형식 줄의 값으로 그려 봅니다.' })]);
+  // 미리 보기: 예시 호출의 태그를 하나씩 그린다. 예시가 없으면 형식 줄로.
+  // getItems() → [{ tag, code, formatLine, examples, title? }]
+  const previewBox = (getItems, hint = '「미리 보기」를 누르면 예시 호출을 그려 봅니다. 예시가 없으면 형식 줄로 그립니다.') => {
+    const idle = () => [el('span', { class: 'dmt-muted', text: hint || '미리 보기를 닫았습니다.' })];
+    const box = el('div', { class: 'dmt-preview' }, idle());
     const run = async () => {
+      // 미리 보기는 한 번에 하나만: 앞의 것은 내리고 안내 글로 되돌린다.
       cmpPreviewOff?.(); cmpPreviewOff = null;
-      const comp = getComp();
-      if (!TAG_NAME_RE.test(comp.tag)) { box.replaceChildren(el('span', { class: 'dmt-muted', text: '태그 이름이 없습니다.' })); return; }
-      const line = comp.formatLine || formatLine(comp.tag, propsFromCode(comp.code), usesBody(comp.code));
-      const props = parseTag(line, comp.tag) || {};
-      const inner = /^<[^>]*>([\s\S]*)<\/[^>]+>\s*$/.exec(line)?.[1] || '';
-      const host = el('div'); box.replaceChildren(host);
-      try { cmpPreviewOff = await renderInto(host.attachShadow({ mode: 'open' }), { ...comp, id: `draft-${Date.now()}`, updatedAt: Date.now() }, props, inner); }
-      catch (e) { box.replaceChildren(el('span', { class: 'dmt-err', text: `미리 보기 실패: ${e?.message || e}` })); }
+      if (lastPreview && lastPreview.box !== box && lastPreview.box.isConnected) lastPreview.box.replaceChildren(...lastPreview.idle());
+      lastPreview = { box, idle };
+      const offs = [];
+      cmpPreviewOff = () => { for (const off of offs) { try { off(); } catch {} } };
+      box.replaceChildren();
+      const items = getItems().filter(Boolean);
+      if (!items.length) { box.append(el('span', { class: 'dmt-muted', text: '그릴 컴포넌트가 없습니다.' })); return; }
+      for (const comp of items) {
+        if (!TAG_NAME_RE.test(comp.tag)) { box.append(el('div', { class: 'dmt-muted', text: '태그 이름이 없는 컴포넌트는 건너뜁니다.' })); continue; }
+        let calls = findTags(comp.examples, comp.tag);
+        const fromFormat = !calls.length;
+        if (fromFormat) calls = findTags(comp.formatLine || formatLine(comp.tag, propsFromCode(comp.code), usesBody(comp.code)), comp.tag);
+        box.append(el('div', { class: 'dmt-label', text: `${comp.title ? `${comp.title} · ` : ''}<${comp.tag}> ${fromFormat ? '형식 줄(빈 값)' : `예시 ${calls.length}개`}` }));
+        for (const c of calls) {
+          if (c.selfClosing) box.append(el('div', { class: 'dmt-warn', text: '자기 닫는 태그(<… />)입니다. 미리 보기에는 그리지만, 실제 응답에서는 앱이 잡지 못합니다. <태그 …></태그>로 바꾸세요.' }));
+          if (c.unclosed) { box.append(el('div', { class: 'dmt-warn', text: `닫는 태그 </${comp.tag}>가 없는 예시가 있습니다.` })); continue; }
+          const props = parseTag(c.fullMatch, comp.tag) || {};
+          const host = el('div', { style: 'margin:4px 0 10px' });
+          box.append(host);
+          try { offs.push(await renderInto(host.attachShadow({ mode: 'open' }), { ...comp, id: `preview-${comp.tag}`, updatedAt: `p${comp.code.length}:${keyHash(comp.code)}` }, props, c.inner)); }
+          catch (e) { host.replaceWith(el('div', { class: 'dmt-err', text: `「${comp.tag}」 미리 보기 실패: ${e?.message || e}` })); }
+        }
+      }
     };
     return { box, run };
   };
@@ -609,9 +659,10 @@ export function setup(ctx) {
         el('span', { class: 'dmt-muted dmt-grow', text: `${s.components.map((k) => k.tag).join(' · ') || '컴포넌트 없음'} / 지침 ${s.guides.length}` }),
         btn('열기', async () => {
           if (setDraft && !(await leaveSetDraft())) return;
-          setDraft = clone({ id: s.id, name: s.name, header: s.header, components: s.components.map((k) => ({ id: k.id, tag: k.tag, kind: k.kind, source: k.source, code: k.source === 'link' ? '' : k.code, jsxId: k.jsxId || '', formatLine: k.rawFormat || '', enabled: k.enabled })), guides: s.guides });
-          setOrig = JSON.stringify(setDraft); openItem = ''; render();
+          setDraft = clone({ id: s.id, name: s.name, header: s.header, components: s.components.map((k) => ({ id: k.id, tag: k.tag, kind: k.kind, source: k.source, code: k.source === 'link' ? '' : k.code, jsxId: k.jsxId || '', formatLine: k.rawFormat || '', examples: k.rawExamples || '', enabled: k.enabled })), guides: s.guides });
+          setOrig = JSON.stringify(setDraft); openItem = ''; previewSetId = ''; render();
         }),
+        btn(previewSetId === s.id ? '미리 보기 닫기' : '미리 보기', () => { cmpPreviewOff?.(); cmpPreviewOff = null; previewSetId = previewSetId === s.id ? '' : s.id; render(); }),
         btn('내보내기', async () => {
           const r = await call('exportSet', { id: s.id });
           if (!r.ok) { done(r); render(); return; }
@@ -626,9 +677,15 @@ export function setup(ctx) {
         }),
       ]));
     }
+    const pvSet = sets.find((x) => x.id === previewSetId);
+    if (pvSet) {
+      const pv = previewBox(() => pvSet.components.filter((k) => k.enabled && !k.broken).map((k) => ({ ...k })), '');
+      sec.append(el('div', { class: 'dmt-label', text: `「${pvSet.name}」 미리 보기 (사용 중인 컴포넌트, 예시 호출 기준)` }), pv.box);
+      queueMicrotask(pv.run);
+    }
     if (!setDraft) {
       sec.append(el('div', { class: 'dmt-row' }, [
-        btn('새 묶음', () => { setDraft = { name: '', header: true, components: [], guides: [] }; setOrig = JSON.stringify(setDraft); openItem = ''; render(); }, { primary: true }),
+        btn('새 묶음', () => { setDraft = { name: '', header: true, components: [], guides: [] }; setOrig = JSON.stringify(setDraft); openItem = ''; previewSetId = ''; render(); }, { primary: true }),
         btn('파일에서 가져오기', async () => {
           try {
             const f = await pickText(['.json', 'application/json']);
@@ -708,17 +765,21 @@ export function setup(ctx) {
         } });
         det.append(el('div', { class: 'dmt-label', text: '태그 이름 (영문)' }), tag, el('div', { class: 'dmt-label', text: '코드' }), code);
       } else det.append(el('div', { class: 'dmt-muted', text: '보관함의 코드를 씁니다. 보관함에서 고치면 이 묶음에도 바로 반영됩니다.' }));
-      const pv = previewBox(() => ({ ...compView(k), formatLine: k.formatLine }));
+      const pv = previewBox(() => [compView(k)]);
+      const libEx = k.source === 'link' ? libJsx(k.jsxId)?.examples || '' : '';
       det.append(
         el('div', { class: 'dmt-label', text: '형식 줄 (프롬프트에 들어감)' }), fline,
-        el('div', { class: 'dmt-row' }, [btn('자동으로 되돌리기', () => { k.formatLine = ''; fline.value = ''; dirty(); }), btn('미리 보기', pv.run)]),
+        el('div', { class: 'dmt-row' }, [btn('자동으로 되돌리기', () => { k.formatLine = ''; fline.value = ''; dirty(); })]),
+        el('div', { class: 'dmt-label', text: '예시 호출 (미리 보기용 · 프롬프트에 안 들어감)' }),
+        el('textarea', { class: 'dmt-short', value: k.examples || '', placeholder: libEx ? '비워 두면 보관함의 예시를 씁니다.' : `<${v.tag || '태그'} …>…</${v.tag || '태그'}> 를 여러 개 적어도 됩니다. 설명 글이 섞여도 태그만 골라 그립니다.`, oninput: (e) => { k.examples = e.target.value; dirty(); } }),
+        el('div', { class: 'dmt-row' }, [btn('미리 보기', pv.run)]),
         pv.box,
       );
       box.append(det);
     });
     box.append(el('div', { class: 'dmt-row' }, [
-      btn('컴포넌트 추가 (직접)', () => { d.components.push({ tag: '', kind: 'card', source: 'inline', code: '', jsxId: '', formatLine: '', enabled: true }); openItem = `k${d.components.length - 1}`; render(); }),
-      ...((data.jsxList || []).length ? [btn('보관함에서 연결', () => { const j = data.jsxList[0]; d.components.push({ tag: j.tag, kind: 'card', source: 'link', code: '', jsxId: j.id, formatLine: '', enabled: true }); openItem = `k${d.components.length - 1}`; render(); })] : []),
+      btn('컴포넌트 추가 (직접)', () => { d.components.push({ tag: '', kind: 'card', source: 'inline', code: '', jsxId: '', formatLine: '', examples: '', enabled: true }); openItem = `k${d.components.length - 1}`; render(); }),
+      ...((data.jsxList || []).length ? [btn('보관함에서 연결', () => { const j = data.jsxList[0]; d.components.push({ tag: j.tag, kind: 'card', source: 'link', code: '', jsxId: j.id, formatLine: '', examples: '', enabled: true }); openItem = `k${d.components.length - 1}`; render(); })] : []),
     ]));
 
     // 지침
@@ -753,6 +814,8 @@ export function setup(ctx) {
       copySel,
     ]));
 
+    const setPv = previewBox(() => d.components.filter((k) => k.enabled !== false).map((k) => compView(k)), '「묶음 미리 보기」는 사용 중인 컴포넌트를 모두 예시 호출로 그립니다(저장 전 내용 기준).');
+    box.append(el('div', { class: 'dmt-row' }, [btn('묶음 미리 보기', setPv.run)]), setPv.box);
     box.append(el('div', { class: 'dmt-row' }, [saveBtn, btn('닫기', async () => {
       if (!(await leaveSetDraft())) return;
       setDraft = null; cmpPreviewOff?.(); cmpPreviewOff = null; render();
@@ -778,7 +841,7 @@ export function setup(ctx) {
         }),
       ]));
     }
-    if (!jsxDraft) sec.append(el('div', { class: 'dmt-row' }, [btn('새 JSX', () => { jsxDraft = { name: '', tag: '', code: '' }; jsxOrig = JSON.stringify(jsxDraft); render(); })]));
+    if (!jsxDraft) sec.append(el('div', { class: 'dmt-row' }, [btn('새 JSX', () => { jsxDraft = { name: '', tag: '', code: '', examples: '' }; jsxOrig = JSON.stringify(jsxDraft); render(); })]));
     else {
       const d = jsxDraft;
       const saveBtn = btn('저장', async () => {
@@ -789,13 +852,15 @@ export function setup(ctx) {
       const dirty = () => { saveBtn.disabled = JSON.stringify(d) === jsxOrig; };
       const tag = el('input', { type: 'text', value: d.tag, placeholder: '태그 이름 (코드의 함수 이름)', oninput: (e) => { d.tag = e.target.value.trim(); dirty(); } });
       const name = el('input', { type: 'text', value: d.name, placeholder: '보관함 이름 (예: StatusPanel v2, 비우면 태그 이름)', oninput: (e) => { d.name = e.target.value; dirty(); } });
-      const pv = previewBox(() => ({ tag: d.tag, code: d.code, formatLine: '' }));
+      const pv = previewBox(() => [{ tag: d.tag, code: d.code, formatLine: '', examples: d.examples || '' }]);
       sec.append(el('div', { class: 'dmt-sec' }, [
         el('div', { class: 'dmt-warn', text: '직접 쓰거나 믿는 코드만 넣으세요. JSX는 앱 화면 안에서 이 확장의 권한으로 실행됩니다.' }),
         el('div', { class: 'dmt-label', text: '이름' }), name,
         el('div', { class: 'dmt-label', text: '태그 이름 (영문)' }), tag,
         el('div', { class: 'dmt-label', text: '코드' }),
         el('textarea', { class: 'dmt-code', value: d.code, placeholder: 'function 태그이름(props = {}) { … }', oninput: (e) => { d.code = e.target.value; if (!d.tag) { d.tag = fnName(d.code); tag.value = d.tag; } dirty(); } }),
+        el('div', { class: 'dmt-label', text: '예시 호출 (미리 보기용 · 프롬프트에 안 들어감)' }),
+        el('textarea', { class: 'dmt-short', value: d.examples || '', placeholder: '이 JSX를 연결한 묶음이 따로 예시를 안 적으면 이 예시를 씁니다.', oninput: (e) => { d.examples = e.target.value; dirty(); } }),
         el('div', { class: 'dmt-row' }, [saveBtn, btn('미리 보기', pv.run), btn('닫기', async () => {
           if (JSON.stringify(d) !== jsxOrig && !(await confirmBox('고친 내용 버리기', '저장하지 않은 내용이 있습니다. 버리고 닫을까요?'))) return;
           jsxDraft = null; cmpPreviewOff?.(); cmpPreviewOff = null; render();

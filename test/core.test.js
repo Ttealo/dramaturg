@@ -108,7 +108,7 @@ test('칩 회차: 몇 번째로 굴린 주사위인지, 다시 굴린 흔적', (
   assert.equal(chipModel({ roll: '1,1', tier: '보통' }, [{ d1: 6, d2: 5 }, { d1: 1, d2: 1 }]).round, 2);
 });
 
-import { propsFromCode, formatLine, componentPrompt, trimLedgers, usesBody } from '../src/core.js';
+import { propsFromCode, formatLine, componentPrompt, trimLedgers, usesBody, findTags } from '../src/core.js';
 
 test('형식 줄: props 기본값에서 칸 이름·기본값을 읽음', () => {
   const a = propsFromCode('function StatusPanel(props = {}) {\n const {\n uName = "",\n uState = "양호", // 상태\n purity = 0,\n ...rest } = props; }');
@@ -162,4 +162,14 @@ test('안쪽 컴포넌트의 children은 본문으로 안 셈', () => {
   assert.equal(usesBody(code), false);
   assert.equal(usesBody('function P(props = {}) { return props.children }'), true);
   assert.equal(usesBody('function P({ title, children }) { return children }'), true);
+});
+
+test('예시 호출에서 태그 찾기: 쌍태그·자기 닫는 태그·값 속 >', () => {
+  const ex = 'ex: <Feed kind="a" title="1 > 2">본문 | 둘째</Feed>\n<Feed kind="b" />\n<FeedX a=""></FeedX>\n<Feed kind="c">끝 없음';
+  const r = findTags(ex, 'Feed');
+  assert.equal(r.length, 3);
+  assert.equal(r[0].inner, '본문 | 둘째');
+  assert.equal(parseTag(r[0].fullMatch, 'Feed').title, '1 > 2');
+  assert.equal(r[1].selfClosing, true);
+  assert.equal(r[2].unclosed, true);
 });

@@ -132,16 +132,18 @@ test('묶음: 저장·채팅에 여러 개·판정 끄고 형식만·기록장 �
   await assert.rejects(s.run({ type: 'saveSet', set: { name: 'x', components: [{ tag: '한글' }] } }, 'me'), /영문/);
   await assert.rejects(s.run({ type: 'saveSet', set: { name: 'x', components: [{ tag: 'A', code: '' }, { tag: 'a', code: '' }] } }, 'me'), /두 번/);
   // 보관함 JSX와 연결
-  const { jsx } = await s.run({ type: 'saveJsx', jsx: { tag: 'Feed', code: FEED } }, 'me');
+  const { jsx } = await s.run({ type: 'saveJsx', jsx: { tag: 'Feed', code: FEED, examples: '<Feed title="LIB EXAMPLE CALL">x</Feed>' } }, 'me');
   const r1 = await s.run({ type: 'saveSet', set: {
     name: '세계 A',
-    components: [{ tag: 'Ledger', kind: 'ledger', code: LEDGER }, { source: 'link', jsxId: jsx.id, kind: 'card' }],
+    components: [{ tag: 'Ledger', kind: 'ledger', code: LEDGER, examples: '<Ledger uName="EXAMPLE CALL"></Ledger>' }, { source: 'link', jsxId: jsx.id, kind: 'card' }],
     guides: [{ name: '기록장 지침', text: 'uState: 2 words', enabled: true }, { name: '꺼둔 지침', text: 'OFF TEXT', enabled: false }],
   } }, 'me');
   const setA = r1.set;
   assert.equal(setA.components[0].formatLine, '<Ledger uName="" uState="양호"></Ledger>');
   assert.equal(setA.components[1].tag, 'Feed');
   assert.equal(setA.components[1].formatLine, '<Feed kind="sns" title="">본문</Feed>');
+  assert.match(setA.components[0].examples, /EXAMPLE CALL/);
+  assert.match(setA.components[1].examples, /LIB EXAMPLE CALL/, '연결된 컴포넌트는 보관함 예시를 씀');
   assert.deepEqual(r1.jsxList[0].usedBy, ['세계 A']);
   await assert.rejects(s.run({ type: 'deleteJsx', id: jsx.id }, 'me'), /세계 A/);
   const setB = (await s.run({ type: 'saveSet', set: { name: '세계 B', header: false, components: [], guides: [{ name: 'B 지침', text: 'B RULES' }] } }, 'me')).set;
@@ -163,6 +165,7 @@ test('묶음: 저장·채팅에 여러 개·판정 끄고 형식만·기록장 �
   assert.match(fmt, /## 세계 A[\s\S]*### Ledger \(ledger[\s\S]*<Ledger uName="" uState="양호"><\/Ledger>[\s\S]*### Feed \(card[\s\S]*uState: 2 words/);
   assert.doesNotMatch(fmt, /OFF TEXT/);
   assert.doesNotMatch(fmt, /function Ledger/, 'JSX 코드는 프롬프트에 안 들어감');
+  assert.doesNotMatch(fmt, /EXAMPLE CALL/, '예시 호출은 프롬프트에 안 들어감');
   assert.match(fmt, /## 세계 B\n\nB RULES/);
   assert.equal(r.messages.find((m) => m.sourceMessageId === 'x1').content, 'a');
   assert.match(r.messages.find((m) => m.sourceMessageId === 'x2').content, /uName="2"[\s\S]*<Feed/);

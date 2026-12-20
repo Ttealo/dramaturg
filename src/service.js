@@ -19,6 +19,7 @@ const MAX_SETS = 50;
 const MAX_JSX = 100;
 const MAX_ITEMS = 20; // 묶음 하나의 컴포넌트·지침 수
 const MAX_NAME = 60;
+const MAX_EXAMPLES = 50000; // 예시 호출(화면 미리 보기용, 프롬프트에 안 들어감)
 const RESERVED_TAG = /^(check|dice)$/i;
 
 export function createService(api) {
@@ -51,13 +52,13 @@ export function createService(api) {
 
   // 묶음의 컴포넌트를 실제 코드·태그·형식 줄로 푼다(연결된 JSX는 보관함에서).
   function resolveComp(c, comp) {
-    let code = comp.code, tag = comp.tag, at = comp.updatedAt || 0, broken = false;
+    let code = comp.code, tag = comp.tag, at = comp.updatedAt || 0, broken = false, libExamples = '';
     if (comp.source === 'link') {
       const j = c.jsx.get(comp.jsxId);
-      if (j) { code = j.code; tag = j.tag; at = Math.max(at, j.updatedAt || 0); } else broken = true;
+      if (j) { code = j.code; tag = j.tag; at = Math.max(at, j.updatedAt || 0); libExamples = j.examples || ''; } else broken = true;
     }
     const auto = TAG_NAME_RE.test(tag) ? formatLine(tag, propsFromCode(code), usesBody(code)) : '';
-    return { id: comp.id, tag, kind: comp.kind, enabled: comp.enabled, source: comp.source, jsxId: comp.jsxId, code, updatedAt: at, broken, autoFormat: auto, rawFormat: comp.formatLine, formatLine: comp.formatLine || auto };
+    return { id: comp.id, tag, kind: comp.kind, enabled: comp.enabled, source: comp.source, jsxId: comp.jsxId, code, updatedAt: at, broken, autoFormat: auto, rawFormat: comp.formatLine, formatLine: comp.formatLine || auto, rawExamples: comp.examples || '', examples: comp.examples || libExamples };
   }
   const resolveSet = (c, set) => ({ ...set, components: set.components.map((x) => resolveComp(c, x)) });
   const orderedSets = (c) => c.settings.sets.map((id) => c.sets.get(id)).filter(Boolean);
@@ -293,7 +294,9 @@ export function createService(api) {
         const code = String(x.code || '');
         if (code.length > MAX_CODE) throw new Error(`코드는 ${MAX_CODE}자까지입니다.`);
         if (!c.jsx.has(id) && c.settings.jsx.length >= MAX_JSX) throw new Error(`보관함은 ${MAX_JSX}개까지입니다.`);
-        const j = { id, name: String(x.name || '').trim().slice(0, MAX_NAME) || tag, tag, code, updatedAt: Date.now() };
+        const examples = String(x.examples || '');
+        if (examples.length > MAX_EXAMPLES) throw new Error(`예시 호출은 ${MAX_EXAMPLES}자까지입니다.`);
+        const j = { id, name: String(x.name || '').trim().slice(0, MAX_NAME) || tag, tag, code, examples, updatedAt: Date.now() };
         await writeJson(`jsx/${id}.json`, j, user);
         c.jsx.set(id, j);
         if (!c.settings.jsx.includes(id)) await saveSettings(user, { jsx: [...c.settings.jsx, id] });
@@ -327,7 +330,7 @@ export function createService(api) {
           if (!j) continue;
           const same = [...c.jsx.values()].find((o) => o.tag === j.tag && o.code === j.code);
           if (same) { map.set(j.id, same.id); continue; }
-          const r = await run({ type: 'saveJsx', jsx: { name: j.name, tag: j.tag, code: j.code } }, user);
+          const r = await run({ type: 'saveJsx', jsx: { name: j.name, tag: j.tag, code: j.code, examples: j.examples } }, user);
           map.set(j.id, r.jsx.id);
         }
         const src = cleanSet(f.set) || {};
@@ -429,9 +432,11 @@ export function createService(api) {
       const code = source === 'inline' ? String(k.code || '') : '';
       if (code.length > MAX_CODE) throw new Error(`「${tag}」 코드는 ${MAX_CODE}자까지입니다.`);
       const fl = String(k.formatLine || '').trim();
+      const examples = String(k.examples || '');
+      if (examples.length > MAX_EXAMPLES) throw new Error(`「${tag}」 예시 호출은 ${MAX_EXAMPLES}자까지입니다.`);
       return {
         id: validId(k.id) ? k.id : newId('k'), tag, kind: k.kind === 'card' ? 'card' : 'ledger', source, code,
-        jsxId: source === 'link' ? k.jsxId : '', formatLine: fl.slice(0, 4000), enabled: k.enabled !== false, updatedAt: Date.now(),
+        jsxId: source === 'link' ? k.jsxId : '', formatLine: fl.slice(0, 4000), examples, enabled: k.enabled !== false, updatedAt: Date.now(),
       };
     });
     const gnames = new Set();
@@ -467,7 +472,7 @@ export function createService(api) {
 
 function cleanJsx(j) {
   if (!j || typeof j.id !== 'string' || !TAG_NAME_RE.test(String(j.tag || ''))) return null;
-  return { id: j.id, name: String(j.name || j.tag), tag: j.tag, code: String(j.code || ''), updatedAt: Number(j.updatedAt) || 0 };
+  return { id: j.id, name: String(j.name || j.tag), tag: j.tag, code: String(j.code || ''), examples: String(j.examples || ''), updatedAt: Number(j.updatedAt) || 0 };
 }
 
 function cleanSet(x) {
@@ -479,7 +484,7 @@ function cleanSet(x) {
     components: (Array.isArray(x.components) ? x.components : []).filter((k) => k && typeof k === 'object').map((k) => ({
       id: typeof k.id === 'string' ? k.id : undefined, tag: String(k.tag || ''), kind: k.kind === 'card' ? 'card' : 'ledger',
       source: k.source === 'link' ? 'link' : 'inline', code: String(k.code || ''), jsxId: String(k.jsxId || ''),
-      formatLine: String(k.formatLine || ''), enabled: k.enabled !== false, updatedAt: Number(k.updatedAt) || 0,
+      formatLine: String(k.formatLine || ''), examples: String(k.examples || ''), enabled: k.enabled !== false, updatedAt: Number(k.updatedAt) || 0,
     })),
     guides: (Array.isArray(x.guides) ? x.guides : []).filter((g) => g && typeof g === 'object').map((g) => ({
       id: typeof g.id === 'string' ? g.id : undefined, name: String(g.name || ''), text: String(g.text || ''), enabled: g.enabled !== false,
