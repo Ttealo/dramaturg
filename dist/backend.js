@@ -870,11 +870,15 @@ export function createService(api) {
           map.set(j.id, r.jsx.id);
         }
         const src = cleanSet(f.set) || {};
-        const names = new Set(orderedSets(c).map((x) => x.name));
-        let name = src.name || '가져온 묶음';
-        while (names.has(name)) name = `${name} (가져옴)`;
+        // replaceId: 그 묶음 자리에 덮어쓴다(id·이름 유지 → 그 묶음을 쓰던 채팅에 그대로 남음).
+        const old = validId(payload.replaceId) ? c.sets.get(payload.replaceId) : null;
+        let name = old ? old.name : src.name || '가져온 묶음';
+        if (!old) {
+          const names = new Set(orderedSets(c).map((x) => x.name));
+          while (names.has(name)) name = `${name} (가져옴)`;
+        }
         const set = {
-          ...src, id: undefined, name,
+          ...src, id: old ? old.id : undefined, name,
           components: (src.components || []).map((k) => ({ ...k, id: undefined, jsxId: k.source === 'link' ? map.get(k.jsxId) || '' : '' })),
           guides: (src.guides || []).map((g) => ({ ...g, id: undefined })),
         };

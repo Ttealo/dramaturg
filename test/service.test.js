@@ -188,6 +188,18 @@ test('묶음: 저장·채팅에 여러 개·판정 끄고 형식만·기록장 �
   assert.equal(imp.jsxList.length, 1);
   assert.notEqual(imp.set.id, setA.id);
 
+  // 같은 이름 덮어쓰기: id·이름이 그대로라 채팅에서 빠지지 않는다
+  await s.run({ type: 'setChat', chatId: 'c1', sets: [setA.id] }, 'me');
+  const edited = JSON.parse(JSON.stringify(file));
+  edited.set.guides = [{ name: '새 지침', text: 'new', enabled: true }];
+  const rep = await s.run({ type: 'importSet', file: edited, replaceId: setA.id }, 'me');
+  assert.equal(rep.set.id, setA.id);
+  assert.equal(rep.set.name, '세계 A');
+  assert.equal(rep.set.guides[0].name, '새 지침');
+  assert.equal(rep.sets.length, 3);
+  const after = await s.run({ type: 'load', chatId: 'c1' }, 'me');
+  assert.ok(after.chatSets.includes(setA.id));
+
   // 지우면 채팅에서도 빠짐
   await s.run({ type: 'deleteSet', id: setB.id }, 'me');
   const load = await s.run({ type: 'load', chatId: 'c1' }, 'me');

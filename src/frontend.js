@@ -8,7 +8,7 @@ const CSS = `
 .dmt-sec{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,8px);background:var(--lumiverse-fill-subtle)}
 .dmt-root textarea{width:100%;box-sizing:border-box;min-height:260px;padding:6px 8px;background:var(--lumiverse-fill);border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);color:var(--lumiverse-text);font:12px/1.5 ui-monospace,monospace;resize:vertical}
 .dmt-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.dmt-btn{padding:6px 10px;border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);background:var(--lumiverse-fill);color:var(--lumiverse-text);cursor:pointer;font:inherit}
+.dmt-btn{white-space:nowrap;padding:6px 10px;border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);background:var(--lumiverse-fill);color:var(--lumiverse-text);cursor:pointer;font:inherit}
 .dmt-btn.dmt-primary{background:var(--lumiverse-primary,#6b5cff);border-color:transparent;color:#fff}
 .dmt-btn:disabled{opacity:.5;cursor:default}
 .dmt-switch{display:flex;gap:8px;align-items:center;font-weight:600}
@@ -29,6 +29,30 @@ const CSS = `
 .dmt-warn{padding:8px 10px;border-radius:var(--lumiverse-radius,6px);border:1px solid var(--lumiverse-warning,#c98a1b);font-size:12px;line-height:1.5}
 .dmt-preview{border:1px dashed var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);padding:6px;min-height:40px}
 .dmt-label{font-size:12px;font-weight:600;margin-top:4px}
+.dmt-sticky{position:sticky;top:0;z-index:3;display:flex;gap:8px;align-items:center;box-shadow:0 2px 8px rgba(0,0,0,.18);border:1px solid var(--lumiverse-border)}
+.dmt-sticky .dmt-btn{margin-left:auto;padding:2px 8px}
+.dmt-status.dmt-good{color:#2f9e6b}
+.dmt-fold{border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,8px);background:var(--lumiverse-fill-subtle)}
+.dmt-fold>summary{list-style:none;cursor:pointer;padding:9px 10px;display:flex;gap:8px;align-items:center;font-weight:600;user-select:none}
+.dmt-fold>summary::-webkit-details-marker{display:none}
+.dmt-fold>summary::before{content:'▸';width:10px;color:var(--lumiverse-text-muted)}
+.dmt-fold[open]>summary::before{content:'▾'}
+.dmt-fold[open]>summary{border-bottom:1px solid var(--lumiverse-border)}
+.dmt-fold-sum{margin-left:auto;font-weight:400;font-size:12px;color:var(--lumiverse-text-muted);text-align:right}
+.dmt-fold-body{display:flex;flex-direction:column;gap:6px;padding:10px}
+.dmt-fold .dmt-fold{background:var(--lumiverse-fill)}
+.dmt-sum-ok{color:#2f9e6b}.dmt-sum-off{color:#c98a1b}
+.dmt-group{font-size:12px;font-weight:700;margin-top:8px}
+.dmt-group small{display:block;font-weight:400;color:var(--lumiverse-text-muted);margin-top:1px}
+.dmt-empty{padding:8px 10px;border:1px dashed var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);color:var(--lumiverse-text-muted);font-size:12px;line-height:1.5}
+.dmt-item.dmt-on{border-color:var(--lumiverse-primary,#6b5cff);box-shadow:inset 3px 0 0 var(--lumiverse-primary,#6b5cff)}
+.dmt-num{min-width:22px;height:22px;border-radius:99px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;background:var(--lumiverse-primary,#6b5cff);color:#fff}
+.dmt-badge-ok{color:#2f9e6b}
+.dmt-chips{display:flex;gap:6px;flex-wrap:wrap}
+.dmt-chip{font-size:12px;padding:3px 9px;border-radius:99px;border:1px solid var(--lumiverse-border);background:var(--lumiverse-fill)}
+.dmt-chip.ok{color:#2f9e6b;border-color:#2f9e6b88}.dmt-chip.off{color:#c98a1b;border-color:#c98a1b88}
+.dmt-divider{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:var(--lumiverse-text-muted);margin-top:6px}
+.dmt-divider::after{content:'';flex:1;border-top:1px solid var(--lumiverse-border)}
 `;
 
 // 칩은 그림자 영역 안에 그리므로 앱 스타일과 따로 둔다.
@@ -124,37 +148,41 @@ export function setup(ctx) {
     render();
   }
 
+  // 접는 칸: 열림 상태는 다시 그려도 유지한다.
+  const openSec = new Map();
+  const fold = (id, title, sum, body, { open = false, force = false, sumClass = '' } = {}) => {
+    const d = el('details', { class: 'dmt-fold' });
+    d.open = force || (openSec.has(id) ? openSec.get(id) : open);
+    d.addEventListener('toggle', () => openSec.set(id, d.open));
+    d.append(
+      el('summary', {}, [el('span', { text: title }), sum ? el('span', { class: `dmt-fold-sum${sumClass ? ` ${sumClass}` : ''}`, text: sum }) : null]),
+      el('div', { class: 'dmt-fold-body' }, [].concat(body).filter(Boolean)),
+    );
+    return d;
+  };
+  const scrollTop = () => { try { (root.closest('[class*=scroll], [style*=overflow]') || root.parentElement)?.scrollTo?.({ top: 0, behavior: 'smooth' }); } catch {} };
+
   function render() {
     cmpPreviewOff?.(); cmpPreviewOff = null;
     root.replaceChildren();
     if (!chatId) { root.append(el('div', { class: 'dmt-muted', text: '채팅을 열면 설정이 보입니다.' })); return; }
     if (!data) { root.append(el('div', { class: 'dmt-muted', text: '불러오는 중…' })); return; }
 
+    // 결과 알림은 맨 위에 붙여 둔다(아래로 내려가 있어도 보이게).
+    if (status.text) root.append(el('div', { class: `dmt-status dmt-sticky ${status.error ? 'dmt-err' : 'dmt-good'}` }, [
+      el('span', { text: `${status.error ? '⚠' : '✓'} ${status.text}` }),
+      btn('닫기', () => { status = { text: '', error: false }; render(); }),
+    ]));
+
     renderChat();
+    root.append(el('div', { class: 'dmt-divider', text: '보관함 · 모든 채팅이 함께 씀' }));
+    renderSets();
+    renderLibrary();
+    renderFiles();
+  }
 
-    // 블록 제외
-    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '프리셋 블록 제외 (항시)' })]);
-    if (!data.preset) {
-      sec.append(el('div', { class: 'dmt-muted', text: data.presetError ? `프리셋을 읽지 못했습니다: ${data.presetError}` : '이 채팅에 쓰는 프리셋이 없습니다.' }));
-    } else {
-      sec.append(el('div', { class: 'dmt-muted', text: `프리셋 「${data.preset.name || data.preset.id}」. 고른 블록은 「판정 사용」이 켜진 채팅에서 늘 빠집니다. 프리셋 자체는 바뀌지 않습니다.` }));
-      const chosen = new Set(data.excluded);
-      for (const b of data.blocks) {
-        const cb = el('input', { type: 'checkbox', checked: chosen.has(b.id), onchange: async (e) => {
-          if (e.target.checked) chosen.add(b.id); else chosen.delete(b.id);
-          const r = await call('setExclude', { presetId: data.preset.id, blockIds: [...chosen] });
-          status = r.ok ? { text: '블록 제외를 저장했습니다.', error: false } : { text: r.error, error: true };
-          if (r.ok) data.excluded = r.excluded;
-          render();
-        } });
-        sec.append(el('label', { class: 'dmt-block' }, [cb, el('span', {}, [
-          document.createTextNode(b.name || '(이름 없음)'),
-          el('small', { text: `  ${b.enabled ? '' : '꺼짐 · '}${b.macro ? '매크로 · ' : ''}${b.size}자` }),
-        ])]));
-      }
-    }
-    root.append(sec);
-
+  // 판정식 칸(판정 접는 칸 안에 들어감)
+  function judgmentBody() {
     // 판정식: 평소에는 잠겨 있다. 「고쳐 쓰기」를 눌러야 고칠 수 있고, 바뀐 게 있을 때만 저장할 수 있다.
     const custom = data.judgment !== null;
     const saved = data.judgment ?? data.defaultJudgment;
@@ -179,33 +207,48 @@ export function setup(ctx) {
     }, { primary: true, disabled: !changed });
     const actions = editing
       ? [saveBtn, btn('취소', () => { judgmentDraft = null; status = { text: '', error: false }; render(); })]
-      : [btn('고쳐 쓰기', () => { judgmentDraft = saved; render(); })];
+      : [btn('고쳐 쓰기', () => { judgmentDraft = saved; openSec.set('formula', true); render(); })];
     if (!editing && custom) actions.push(btn('기본값으로 되돌리기', async () => {
-      const ok = typeof ctx.ui?.showConfirm === 'function'
-        ? (await ctx.ui.showConfirm({ title: '기본 판정식으로 되돌리기', message: '고친 판정식을 지우고 기본 판정식을 씁니다. 고친 글은 남지 않습니다.' }).catch(() => null))?.confirmed === true
-        : true;
-      if (!ok) return;
+      if (!(await confirmBox('기본 판정식으로 되돌리기', '고친 판정식을 지우고 기본 판정식을 씁니다. 고친 글은 남지 않습니다.'))) return;
       const r = await call('setJudgment', { judgment: '' });
       status = r.ok ? { text: '기본 판정식으로 되돌렸습니다.', error: false } : { text: r.error, error: true };
       if (r.ok) { data.judgment = null; judgmentDraft = null; }
       render();
     }));
-    const mode = editing ? '고치는 중' : custom ? '고친 판정식 사용 중' : '기본 판정식 사용 중 · 잠김';
-    root.append(el('div', { class: 'dmt-sec' }, [
-      el('div', { class: 'dmt-row' }, [el('h3', { text: '판정식' }), el('span', { class: `dmt-badge${editing ? ' dmt-badge-edit' : custom ? ' dmt-badge-custom' : ''}`, text: mode })]),
+    const mode = editing ? '고치는 중' : custom ? '고친 판정식 사용 중' : '기본 판정식 · 잠김';
+    return fold('formula', '판정식', mode, [
       el('div', { class: 'dmt-muted', text: '매 입력마다 이 글과 <dice> 한 줄이 마지막 대화 기록 바로 앞에 들어갑니다. 칩 계산은 2d6 · 난이도 쉬움+2/보통+1/어려움0/극한−1 · 이득·불리 각 최대 3 · 보정 −3~+3 규칙으로 합니다(글을 고쳐도 칩 계산은 그대로).' }),
       el('div', { class: 'dmt-muted', text: custom
         ? '고친 판정식을 쓰는 중이라, 확장이 기본 판정식을 바꿔도 따라가지 않습니다.'
         : '기본 판정식은 확장이 업데이트되면 함께 바뀝니다. 고치려면 「고쳐 쓰기」를 누르세요.' }),
       ta,
       el('div', { class: 'dmt-row' }, actions),
-    ]));
+    ], { force: editing, sumClass: editing ? 'dmt-sum-off' : '' });
+  }
 
-    renderSets();
-    renderLibrary();
-    renderFiles();
-
-    if (status.text) root.append(el('div', { class: `dmt-status${status.error ? ' dmt-err' : ''}`, text: status.text }));
+  // 프리셋 블록 제외 칸(판정 접는 칸 안에 들어감)
+  function blocksBody() {
+    if (!data.preset) {
+      return fold('blocks', '프리셋 블록 제외', '프리셋 없음', [el('div', { class: 'dmt-muted', text: data.presetError ? `프리셋을 읽지 못했습니다: ${data.presetError}` : '이 채팅에 쓰는 프리셋이 없습니다.' })]);
+    }
+    const chosen = new Set(data.excluded);
+    const rows = data.blocks.map((b) => {
+      const cb = el('input', { type: 'checkbox', checked: chosen.has(b.id), onchange: async (e) => {
+        if (e.target.checked) chosen.add(b.id); else chosen.delete(b.id);
+        const r = await call('setExclude', { presetId: data.preset.id, blockIds: [...chosen] });
+        status = r.ok ? { text: '블록 제외를 저장했습니다.', error: false } : { text: r.error, error: true };
+        if (r.ok) data.excluded = r.excluded;
+        render();
+      } });
+      return el('label', { class: 'dmt-block' }, [cb, el('span', {}, [
+        document.createTextNode(b.name || '(이름 없음)'),
+        el('small', { text: `  ${b.enabled ? '' : '꺼짐 · '}${b.macro ? '매크로 · ' : ''}${b.size}자` }),
+      ])]);
+    });
+    return fold('blocks', '프리셋 블록 제외', `${chosen.size}개 뺌`, [
+      el('div', { class: 'dmt-muted', text: `프리셋 「${data.preset.name || data.preset.id}」. 체크한 블록은 「판정 사용」이 켜진 채팅에서 늘 빠집니다. 프리셋 자체는 바뀌지 않습니다.` }),
+      ...rows,
+    ]);
   }
 
   const done = (r, okText) => { status = r.ok ? { text: okText, error: false } : { text: r.error, error: true }; return r.ok; };
@@ -271,108 +314,154 @@ export function setup(ctx) {
   };
 
   // 이 채팅 ---------------------------------------------------------------------
+  const setCounts = (s) => `컴포넌트 ${s.components.filter((k) => k.enabled !== false).length} · 지침 ${s.guides.filter((g) => g.enabled !== false).length}`;
+  // 이 채팅의 묶음 목록을 바꾸고 저장한다. 어디서 불러도 같은 결과.
+  async function saveChatSets(order, msg) {
+    const r = await call('setChat', { sets: order });
+    if (done(r, msg)) { data.chatSets = r.chatSets; if ('chatState' in r) data.chatState = r.chatState; }
+    render();
+    return r.ok;
+  }
+  const addToChat = (s) => saveChatSets([...(data.chatSets || []), s.id], `「${s.name}」을 이 채팅에 넣었습니다. 「이 채팅에서 쓰는 묶음」에 ${(data.chatSets || []).length + 1}번으로 들어갔습니다.`);
+
   function renderChat() {
-    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '이 채팅' })]);
-    const judg = el('input', { type: 'checkbox', checked: data.chatJudgment, onchange: async (e) => {
-      const r = await call('setChat', { judgment: e.target.checked });
-      if (done(r, r.chatJudgment ? '판정을 씁니다.' : '판정을 쓰지 않습니다.')) data.chatJudgment = r.chatJudgment;
-      render();
-    } });
-    sec.append(el('label', { class: 'dmt-switch' }, [judg, el('span', { text: '판정 사용 (엔진 2d6)' })]),
-      el('div', { class: 'dmt-muted', text: '켜면 입력마다 엔진이 2d6을 굴려 판정식과 함께 넣고, 아래 「프리셋 블록 제외」도 적용합니다. 끄면 주사위·판정식·블록 제외가 모두 빠집니다.' }));
     const sets = data.sets || [];
     const byId = new Map(sets.map((x) => [x.id, x]));
     const chosen = (data.chatSets || []).filter((id) => byId.has(id));
     const on = new Set(chosen);
-    const saveSets = async (order, msg) => {
-      const r = await call('setChat', { sets: order });
-      if (done(r, msg)) { data.chatSets = r.chatSets; if ('chatState' in r) data.chatState = r.chatState; }
-      render();
-    };
-    sec.append(el('div', { class: 'dmt-label', text: '이 채팅에서 쓰는 묶음' }),
-      el('div', { class: 'dmt-muted', text: '위에 있는 묶음이 먼저 들어가고, 같은 태그가 있으면 위쪽 묶음 것으로 그립니다.' }));
-    if (!chosen.length) sec.append(el('div', { class: 'dmt-muted', text: sets.length ? '아직 넣은 묶음이 없습니다. 아래에서 골라 추가하세요.' : '아직 묶음이 없습니다. 아래 「묶음」에서 만들거나 파일에서 가져오세요.' }));
-    chosen.forEach((id, n) => {
+    const cs = data.chatState;
+    const linked = !!cs?.read;
+    const len = data.chatLength;
+
+    // 한눈에 보기
+    const chip = (text, cls) => el('span', { class: `dmt-chip ${cls || ''}`, text });
+    const overview = el('div', { class: 'dmt-sec' }, [
+      el('h3', { text: '이 채팅 설정' }),
+      el('div', { class: 'dmt-chips' }, [
+        chip(`판정 ${data.chatJudgment ? '켜짐' : '꺼짐'}`, data.chatJudgment ? 'ok' : ''),
+        chip(chosen.length ? `묶음 ${chosen.length}개 사용 중` : '묶음 없음', chosen.length ? 'ok' : 'off'),
+        chip(linked ? '다른 확장과 연결됨' : '연결 안 됨', linked ? 'ok' : 'off'),
+        chip(len ? `분량 ${len.min}~${len.max}자` : '분량 안 정함', len ? 'ok' : ''),
+      ]),
+      el('div', { class: 'dmt-muted', text: '여기 위쪽 칸들은 지금 열린 채팅에만 적용됩니다. 아래 「보관함」은 모든 채팅이 함께 쓰는 묶음·JSX를 보관만 하는 곳이라, 보관함에 있어도 이 채팅에 넣어야 쓰입니다.' }),
+    ]);
+    root.append(overview);
+
+    // 묶음: 쓰는 것 / 넣을 수 있는 것
+    const usedRows = chosen.map((id, n) => {
       const s = byId.get(id);
       const comps = s.components.filter((k) => k.enabled && !k.broken);
-      const g = s.guides.filter((x) => x.enabled).length;
-      const move = (d) => { const o = chosen.slice(); [o[n], o[n + d]] = [o[n + d], o[n]]; saveSets(o, '순서를 바꿨습니다.'); };
-      sec.append(el('div', { class: 'dmt-item' }, [
-        el('b', { text: `${n + 1}. ${s.name}` }),
-        el('span', { class: 'dmt-muted dmt-grow', text: `${comps.map((k) => `<${k.tag}>`).join(' ') || '컴포넌트 없음'} · 지침 ${g}` }),
+      const move = (d) => { const o = chosen.slice(); [o[n], o[n + d]] = [o[n + d], o[n]]; saveChatSets(o, '순서를 바꿨습니다.'); };
+      return el('div', { class: 'dmt-item dmt-on' }, [
+        el('span', { class: 'dmt-num', text: String(n + 1) }),
+        el('b', { text: s.name }),
+        s.read ? el('span', { class: 'dmt-badge dmt-badge-ok', text: '상태 읽기' }) : null,
+        el('span', { class: 'dmt-muted dmt-grow', text: `${comps.map((k) => `<${k.tag}>`).join(' ') || '컴포넌트 없음'} · 지침 ${s.guides.filter((x) => x.enabled).length}` }),
         btn('↑', () => move(-1), { disabled: n === 0 }),
         btn('↓', () => move(1), { disabled: n === chosen.length - 1 }),
-        btn('빼기', () => saveSets(chosen.filter((x) => x !== id), `「${s.name}」을 이 채팅에서 뺐습니다.`)),
-      ]));
+        btn('빼기', () => saveChatSets(chosen.filter((x) => x !== id), `「${s.name}」을 이 채팅에서 뺐습니다. 보관함에는 남아 있습니다.`)),
+      ]);
     });
     const rest = sets.filter((x) => !on.has(x.id));
-    if (rest.length) {
-      const pick = el('select', {}, rest.map((x) => el('option', { value: x.id, text: `${x.name} (컴포넌트 ${x.components.filter((k) => k.enabled).length} · 지침 ${x.guides.filter((g) => g.enabled).length})` })));
-      sec.append(el('div', { class: 'dmt-row' }, [pick, btn('묶음 추가', () => {
-        const s = byId.get(pick.value);
-        if (s) saveSets([...chosen, s.id], `「${s.name}」을 이 채팅에 넣었습니다.`);
-      }, { primary: true })]));
-    }
-    // 상태 읽기 알림: 이 채팅의 묶음에 상태 읽기가 하나도 없으면 다른 확장과 연결되지 않는다.
-    if (!chosen.some((id) => byId.get(id)?.read)) {
-      const withRead = sets.filter((x) => x.read && !on.has(x.id)).map((x) => `「${x.name}」`);
-      sec.append(el('div', { class: 'dmt-warn', text: withRead.length
-        ? `상태 읽기가 정해진 묶음 ${withRead.join(', ')}이(가) 이 채팅에 들어 있지 않습니다. 위 「묶음 추가」로 넣어야 시간·장소·인물을 다른 확장(폰 등)과 연결합니다.`
-        : '상태 읽기가 정해진 묶음이 없어 시간·장소·인물을 다른 확장(폰 등)과 연결하지 않습니다. 묶음을 열어 「상태 읽기」를 채우세요.' }));
-    }
-    // 지금 상태(상태 읽기가 있는 묶음을 쓸 때)
-    const cs = data.chatState;
-    if (cs?.read) {
-      const st = cs.state || {};
-      const bits = [st.time && `🕒 ${st.time}`, st.place && `📍 ${st.place}`, st.met?.length && `만난 인물 ${st.met.join(', ')}`].filter(Boolean);
-      sec.append(el('div', { class: 'dmt-row' }, [
-        el('span', { class: 'dmt-muted dmt-grow', text: `지금 상태: ${bits.join(' · ') || '아직 읽은 값이 없습니다(응답이 오면 채워집니다).'}` }),
-        btn('다시 읽기', async () => { const r = await call('refreshState'); if (done(r, '상태를 다시 읽었습니다.')) data.chatState = r.chatState; render(); }),
-      ]));
-    }
+    const restRows = rest.map((s) => el('div', { class: 'dmt-item' }, [
+      el('b', { text: s.name }),
+      s.read ? el('span', { class: 'dmt-badge dmt-badge-ok', text: '상태 읽기' }) : null,
+      el('span', { class: 'dmt-muted dmt-grow', text: setCounts(s) }),
+      btn('＋ 이 채팅에 넣기', () => addToChat(s), { primary: true }),
+    ]));
     // 켠 묶음끼리 같은 태그가 있으면 알림(앞 묶음 것을 씀)
     const seen = new Map(); const dup = [];
-    for (const s of sets.filter((x) => on.has(x.id))) for (const k of s.components.filter((x) => x.enabled)) {
+    for (const id of chosen) { const s = byId.get(id); for (const k of s.components.filter((x) => x.enabled)) {
       const t = k.tag.toLowerCase();
       if (seen.has(t)) dup.push(`${k.tag}(${seen.get(t)} · ${s.name})`); else seen.set(t, s.name);
-    }
-    if (dup.length) sec.append(el('div', { class: 'dmt-warn', text: `같은 태그가 두 묶음에 있습니다: ${dup.join(', ')}. 화면에는 위쪽 묶음 것으로 그리고, 형식 줄은 둘 다 들어갑니다.` }));
-    const keep = el('input', { type: 'number', min: 0, max: 50, value: String(data.ledgerKeep ?? 5), style: 'width:70px' });
-    sec.append(el('div', { class: 'dmt-row' }, [
-      el('span', { class: 'dmt-muted', text: '기록장은 최근' }), keep, el('span', { class: 'dmt-muted', text: '개 응답 것만 프롬프트에' }),
-      btn('저장', async () => {
-        const r = await call('setLedgerKeep', { keep: keep.value });
-        if (done(r, `기록장은 최근 ${r.ledgerKeep}개 응답 것만 프롬프트에 남깁니다.`)) data.ledgerKeep = r.ledgerKeep;
-        render();
-      }),
-    ]), el('div', { class: 'dmt-muted', text: '프롬프트에는 형식 줄과 지침만 들어갑니다. JSX 코드는 화면에서 태그를 그릴 때만 씁니다. 그보다 오래된 기록장 태그는 프롬프트에서만 빠지고, 저장된 메시지는 그대로입니다.' }));
+    } }
+    root.append(fold('chatSets', '이 채팅에서 쓰는 묶음', chosen.length ? `${chosen.length}개 사용 중` : '아직 없음', [
+      el('div', { class: 'dmt-group', text: `✔ 사용 중 (${chosen.length})` }, [el('small', { text: '위 번호부터 들어가고, 같은 태그는 위쪽 묶음 것으로 그립니다.' })]),
+      ...(usedRows.length ? usedRows : [el('div', { class: 'dmt-empty', text: rest.length ? '이 채팅에는 아직 넣은 묶음이 없습니다. 바로 아래 「넣을 수 있는 묶음」에서 「＋ 이 채팅에 넣기」를 누르세요.' : '이 채팅에는 아직 넣은 묶음이 없습니다.' })]),
+      dup.length ? el('div', { class: 'dmt-warn', text: `같은 태그가 두 묶음에 있습니다: ${dup.join(', ')}. 화면에는 위쪽 묶음 것으로 그리고, 형식 줄은 둘 다 들어갑니다.` }) : null,
+      el('div', { class: 'dmt-group', text: `＋ 넣을 수 있는 묶음 (${rest.length})` }, [el('small', { text: '보관함에는 있지만 이 채팅에는 아직 안 쓰는 묶음' })]),
+      ...(restRows.length ? restRows : [el('div', { class: 'dmt-empty', text: sets.length ? '보관함의 묶음을 모두 이 채팅에 넣었습니다.' : '보관함에 묶음이 없습니다. 아래 「묶음 보관함」에서 새로 만들거나 파일에서 가져오세요.' })]),
+    ], { open: true, sumClass: chosen.length ? 'dmt-sum-ok' : 'dmt-sum-off' }));
 
-    // 응답 분량
-    const len = data.chatLength;
+    // 연결(상태 읽기)
+    const readSet = chosen.map((id) => byId.get(id)).find((x) => x?.read);
+    const st = cs?.state || {};
+    const linkBody = [];
+    if (linked) {
+      linkBody.push(el('div', { class: 'dmt-muted', text: `「${readSet?.name || '?'}」 묶음의 상태 읽기로 응답에서 시간·장소·인물을 읽어 채팅에 적어 둡니다. 다른 확장(폰 확장 등)이 이 값을 씁니다. 프롬프트에는 들어가지 않습니다.` }));
+      const line = (label, v) => el('div', { class: 'dmt-row' }, [el('span', { style: 'width:64px;font-weight:600', text: label }), el('span', { class: v ? '' : 'dmt-muted', text: v || '아직 못 읽음' })]);
+      linkBody.push(line('🕒 시간', st.time), line('📍 장소', st.place), line('👥 인물', st.met?.length ? st.met.join(', ') : ''));
+      linkBody.push(el('div', { class: 'dmt-row' }, [
+        el('span', { class: 'dmt-muted dmt-grow', text: '응답이 올 때마다 저절로 다시 읽습니다.' }),
+        btn('지금 다시 읽기', async () => { const r = await call('refreshState'); if (done(r, '상태를 다시 읽었습니다.')) data.chatState = r.chatState; render(); }),
+      ]));
+    } else {
+      const withRead = sets.filter((x) => x.read && !on.has(x.id)).map((x) => `「${x.name}」`);
+      linkBody.push(el('div', { class: 'dmt-warn', text: withRead.length
+        ? `상태 읽기가 정해진 묶음 ${withRead.join(', ')}이(가) 이 채팅에 들어 있지 않습니다. 위 「넣을 수 있는 묶음」에서 「＋ 이 채팅에 넣기」를 누르면 연결됩니다.`
+        : '이 채팅의 묶음에 「상태 읽기」가 없어 시간·장소·인물을 다른 확장(폰 등)과 연결하지 않습니다. 보관함에서 묶음을 열어 「상태 읽기」를 채우세요.' }));
+    }
+    const linkSum = linked ? [st.time && '시간', st.place && '장소', st.met?.length && `인물 ${st.met.length}`].filter(Boolean).join(' · ') || '연결됨 · 아직 읽은 값 없음' : '연결 안 됨';
+    root.append(fold('link', '연결 (시간·장소·인물)', linked ? `연결됨 · ${linkSum}` : linkSum, linkBody, { open: !linked, sumClass: linked ? 'dmt-sum-ok' : 'dmt-sum-off' }));
+
+    // 판정
+    const judg = el('input', { type: 'checkbox', checked: data.chatJudgment, onchange: async (e) => {
+      const r = await call('setChat', { judgment: e.target.checked });
+      if (done(r, r.chatJudgment ? '이 채팅에서 판정을 씁니다.' : '이 채팅에서 판정을 쓰지 않습니다.')) data.chatJudgment = r.chatJudgment;
+      render();
+    } });
+    root.append(fold('judgment', '판정 (엔진 2d6)', `${data.chatJudgment ? '켜짐' : '꺼짐'} · ${data.judgment !== null ? '고친 판정식' : '기본 판정식'}`, [
+      el('label', { class: 'dmt-switch' }, [judg, el('span', { text: '이 채팅에서 판정 사용' })]),
+      el('div', { class: 'dmt-muted', text: '켜면 입력마다 엔진이 2d6을 굴려 판정식과 함께 넣고, 「프리셋 블록 제외」도 적용합니다. 끄면 주사위·판정식·블록 제외가 모두 빠집니다. 판정식과 블록 제외는 모든 채팅이 함께 씁니다.' }),
+      blocksBody(),
+      judgmentBody(),
+    ], { sumClass: data.chatJudgment ? 'dmt-sum-ok' : '' }));
+
+    // 응답 분량 · 기록장
     const lenOn = el('input', { type: 'checkbox', checked: !!len });
     const lmin = el('input', { type: 'number', min: 100, max: 20000, step: 100, value: String(len?.min ?? 2000), style: 'width:90px' });
     const lmax = el('input', { type: 'number', min: 100, max: 20000, step: 100, value: String(len?.max ?? 2500), style: 'width:90px' });
     const saveLen = async () => {
       const r = await call('setChat', { length: lenOn.checked ? { min: Number(lmin.value), max: Number(lmax.value) } : null });
-      if (done(r, r.chatLength ? `응답 분량을 ${r.chatLength.min}~${r.chatLength.max}자로 맞춥니다.` : '응답 분량을 정하지 않습니다.')) data.chatLength = r.chatLength;
+      if (done(r, r.chatLength ? `이 채팅의 응답 분량을 ${r.chatLength.min}~${r.chatLength.max}자로 맞춥니다.` : '이 채팅의 응답 분량을 정하지 않습니다.')) data.chatLength = r.chatLength;
       render();
     };
     lenOn.onchange = saveLen;
-    sec.append(el('label', { class: 'dmt-switch' }, [lenOn, el('span', { text: '응답 분량 정하기' })]));
-    if (len) sec.append(el('div', { class: 'dmt-row' }, [lmin, el('span', { class: 'dmt-muted', text: '~' }), lmax, el('span', { class: 'dmt-muted', text: '자' }), btn('저장', saveLen)]));
-    sec.append(el('div', { class: 'dmt-muted', text: '본문 글자 수(공백 포함, 태그·HUD 제외)를 사용자 입력 바로 앞에 알려 줍니다. 직전 응답이 하한보다 많이 짧았으면 한 줄을 더 붙입니다. 모델의 최대 출력 토큰이 작으면 중간에 끊기니 프리셋에서 넉넉히(한국어 2,500자면 4,000 이상) 잡아 두세요.' }));
-    root.append(sec);
+    const keep = el('input', { type: 'number', min: 0, max: 50, value: String(data.ledgerKeep ?? 5), style: 'width:70px' });
+    root.append(fold('output', '응답 분량 · 기록장', `${len ? `${len.min}~${len.max}자` : '분량 안 정함'} · 기록장 최근 ${data.ledgerKeep ?? 5}개`, [
+      el('div', { class: 'dmt-group', text: '응답 분량' }, [el('small', { text: '이 채팅만' })]),
+      el('label', { class: 'dmt-switch' }, [lenOn, el('span', { text: '응답 분량 정하기' })]),
+      len ? el('div', { class: 'dmt-row' }, [lmin, el('span', { class: 'dmt-muted', text: '~' }), lmax, el('span', { class: 'dmt-muted', text: '자' }), btn('저장', saveLen)]) : null,
+      el('div', { class: 'dmt-muted', text: '본문 글자 수(공백 포함, 태그·HUD 제외)를 사용자 입력 바로 앞에 알려 줍니다. 직전 응답이 하한보다 많이 짧았으면 한 줄을 더 붙입니다. 모델의 최대 출력 토큰이 작으면 중간에 끊기니 프리셋에서 넉넉히(한국어 2,500자면 4,000 이상) 잡아 두세요.' }),
+      el('div', { class: 'dmt-group', text: '기록장 남기기' }, [el('small', { text: '모든 채팅 공통' })]),
+      el('div', { class: 'dmt-row' }, [
+        el('span', { class: 'dmt-muted', text: '기록장은 최근' }), keep, el('span', { class: 'dmt-muted', text: '개 응답 것만 프롬프트에' }),
+        btn('저장', async () => {
+          const r = await call('setLedgerKeep', { keep: keep.value });
+          if (done(r, `기록장은 최근 ${r.ledgerKeep}개 응답 것만 프롬프트에 남깁니다.`)) data.ledgerKeep = r.ledgerKeep;
+          render();
+        }),
+      ]),
+      el('div', { class: 'dmt-muted', text: '프롬프트에는 형식 줄과 지침만 들어갑니다. JSX 코드는 화면에서 태그를 그릴 때만 씁니다. 그보다 오래된 기록장 태그는 프롬프트에서만 빠지고, 저장된 메시지는 그대로입니다.' }),
+    ]));
   }
 
   // 묶음 ------------------------------------------------------------------------
   function renderSets() {
     const sets = data.sets || [];
-    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '묶음 (JSX + 지침)' }),
-      el('div', { class: 'dmt-muted', text: '한 묶음에 기록장·카드 JSX와 지침 여러 개를 함께 둡니다. JSX는 묶음 안에 직접 붙여 넣거나, 「JSX 보관함」의 것을 연결합니다.' })]);
+    const sec = el('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [
+      el('div', { class: 'dmt-muted', text: '한 묶음에 기록장·카드 JSX와 지침 여러 개를 함께 둡니다. 여기는 보관만 하는 곳입니다. 이 채팅에서 쓰려면 「＋ 이 채팅에 넣기」를 누르세요(위 「이 채팅에서 쓰는 묶음」에도 같은 버튼이 있습니다).' })]);
+    const chatOrder = data.chatSets || [];
     for (const s of sets) {
-      sec.append(el('div', { class: 'dmt-item' }, [
+      const pos = chatOrder.indexOf(s.id);
+      sec.append(el('div', { class: `dmt-item${pos >= 0 ? ' dmt-on' : ''}` }, [
         el('b', { text: s.name }),
+        pos >= 0
+          ? el('span', { class: 'dmt-badge dmt-badge-custom', text: `이 채팅 ${pos + 1}번 사용 중` })
+          : el('span', { class: 'dmt-badge', text: '이 채팅엔 안 넣음' }),
+        s.read ? el('span', { class: 'dmt-badge dmt-badge-ok', text: '상태 읽기' }) : null,
         el('span', { class: 'dmt-muted dmt-grow', text: `${s.components.map((k) => k.tag).join(' · ') || '컴포넌트 없음'} / 지침 ${s.guides.length}` }),
+        pos < 0 ? btn('＋ 이 채팅에 넣기', () => addToChat(s), { primary: true }) : null,
         btn('열기', async () => {
           if (setDraft && !(await leaveSetDraft())) return;
           setDraft = clone({ id: s.id, name: s.name, header: s.header, components: s.components.map((k) => ({ id: k.id, tag: k.tag, kind: k.kind, source: k.source, code: k.source === 'link' ? '' : k.code, jsxId: k.jsxId || '', formatLine: k.rawFormat || '', examples: k.rawExamples || '', enabled: k.enabled })), guides: s.guides, read: s.read || null });
@@ -406,14 +495,35 @@ export function setup(ctx) {
           try {
             const f = await pickText(['.json', 'application/json']);
             if (!f) return;
-            const r = await call('importSet', { file: JSON.parse(f.text) });
-            if (done(r, `「${r.set?.name}」을 가져왔습니다.`)) { Object.assign(data, { sets: r.sets, jsxList: r.jsxList }); await refreshComponents(); }
+            const file = JSON.parse(f.text);
+            // 같은 이름이 있으면 그 자리에 덮어쓸지 묻는다(덮어쓰면 그 묶음을 쓰던 채팅에 그대로 남음).
+            const name = String(file?.set?.name || '').trim();
+            const same = (data.sets || []).find((x) => x.name === name);
+            let replaceId = '';
+            if (same) {
+              const inChat = (data.chatSets || []).includes(same.id);
+              const over = await ctx.ui.showConfirm({ title: `「${name}」 묶음이 이미 있습니다`, message: `파일 내용으로 덮어쓸까요?${inChat ? ' 이 채팅에서 쓰는 묶음이라, 덮어써도 이 채팅에 그대로 남습니다.' : ''} 덮어쓰지 않으면 「${name} (가져옴)」으로 따로 가져올지 다시 묻습니다.`, confirmLabel: '덮어쓰기', cancelLabel: '덮어쓰지 않기' }).catch(() => null);
+              if (over?.confirmed) replaceId = same.id;
+              else if (!(await ctx.ui.showConfirm({ title: '따로 가져오기', message: `「${name} (가져옴)」이라는 새 묶음으로 가져올까요? 새 묶음은 이 채팅에 자동으로 들어가지 않습니다.`, confirmLabel: '따로 가져오기', cancelLabel: '그만두기' }).catch(() => null))?.confirmed) return;
+            }
+            const r = await call('importSet', { file, replaceId });
+            if (done(r, replaceId ? `「${r.set?.name}」을 파일 내용으로 덮어썼습니다.` : `「${r.set?.name}」을 보관함에 가져왔습니다.`)) {
+              Object.assign(data, { sets: r.sets, jsxList: r.jsxList });
+              await refreshComponents();
+              const inChat = (data.chatSets || []).includes(r.set.id);
+              if (inChat) {
+                const st = await call('refreshState'); if (st.ok) data.chatState = st.chatState;
+                status.text += ' 이 채팅에서 쓰는 묶음이라 바로 반영됩니다.';
+              } else if ((await ctx.ui.showConfirm({ title: '이 채팅에도 넣을까요?', message: `「${r.set.name}」은 보관함에만 들어갔습니다. 지금 이 채팅에서 쓰려면 넣어야 합니다.`, confirmLabel: '이 채팅에 넣기', cancelLabel: '보관만 하기' }).catch(() => null))?.confirmed) {
+                await addToChat(r.set); scrollTop(); return;
+              } else status.text += ' 보관함에만 있습니다. 이 채팅에서 쓰려면 「＋ 이 채팅에 넣기」를 누르세요.';
+            }
           } catch (e) { status = { text: `가져오지 못했습니다: ${e?.message || e}`, error: true }; }
           render();
         }),
       ]));
     } else sec.append(renderSetEditor());
-    root.append(sec);
+    root.append(fold('lib-sets', `묶음 보관함 (${sets.length})`, `이 채팅 사용 ${(data.chatSets || []).filter((id) => sets.some((x) => x.id === id)).length}개${setDraft ? ' · 고치는 중' : ''}`, [sec], { force: !!setDraft || !!previewSetId }));
   }
 
   async function leaveSetDraft() {
@@ -572,7 +682,7 @@ export function setup(ctx) {
   // JSX 보관함 --------------------------------------------------------------------
   function renderLibrary() {
     const list = data.jsxList || [];
-    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: 'JSX 보관함' }),
+    const sec = el('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [
       el('div', { class: 'dmt-muted', text: '여러 묶음이 함께 쓰는 JSX를 따로 둡니다. 여기서 고치면 연결된 묶음 모두에 반영됩니다.' })]);
     for (const j of list) {
       sec.append(el('div', { class: 'dmt-item' }, [
@@ -614,12 +724,12 @@ export function setup(ctx) {
       ]));
       dirty();
     }
-    root.append(sec);
+    root.append(fold('lib-jsx', `JSX 보관함 (${list.length})`, jsxDraft ? '고치는 중' : '여러 묶음이 함께 쓰는 JSX', [sec], { force: !!jsxDraft }));
   }
 
   function renderFiles() {
     const files = data.files || [];
-    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '첨부 파일' }),
+    const sec = el('div', { style: 'display:flex;flex-direction:column;gap:6px' }, [
       el('div', { class: 'dmt-muted', text: '이미지·JSON 등. 컴포넌트에서 asset("이름")은 주소, data("이름")은 JSON 내용을 돌려줍니다. 프롬프트에는 들어가지 않습니다. 파일마다 4MB까지.' })]);
     for (const f of files) {
       sec.append(el('div', { class: 'dmt-item' }, [
@@ -644,7 +754,7 @@ export function setup(ctx) {
       await refreshComponents();
       render();
     })]));
-    root.append(sec);
+    root.append(fold('lib-files', `첨부 파일 (${files.length})`, '이미지·JSON', [sec]));
   }
 
   // 판정 칩 -------------------------------------------------------------------
