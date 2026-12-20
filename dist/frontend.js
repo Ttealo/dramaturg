@@ -1,0 +1,445 @@
+// 드라마투르그 · 순수 함수(백엔드·화면·시험이 같이 쓴다). 루미버스 API를 부르지 않는다.
+
+export const TIERS = { 쉬움: 2, 보통: 1, 어려움: 0, 극한: -1 };
+export const EDGE_MAX = 3;
+export const MOD_MIN = -3;
+export const MOD_MAX = 3;
+export const RESULTS = ['실패', '부분', '성공'];
+
+// 판정식 기본값(영문, 값은 한국어). 확장 설정에서 사용자가 고칠 수 있다.
+export const DEFAULT_JUDGMENT = `# Judgment (dramaturg)
+Dice: use the two dice in this turn's <dice>. If no roll is needed, ignore them.
+Roll only when the outcome is uncertain and either way moves the story. Dialogue, certain actions and actions without risk are not rolled.
+Impossible under the world's rules: no roll, the attempt simply cannot happen (시도 불가).
+
+Difficulty (added to the sum of the two dice)
+- 쉬움 +2: little resistance; time and tools are available
+- 보통 +1: ordinary resistance; a wary opponent, a locked door, one bad condition
+- 어려움 0: a skilled opponent, time pressure, several bad conditions
+- 극한 -1: overwhelming scale or numbers; close to impossible
+
+Edges / snags: +1 / -1 each, at most 3 each. Only what really exists in the scene: preparation, information, terrain, gear, numbers, the opponent's state. Never count one cause twice.
+Clamp the total modifier (difficulty + edges - snags) to -3..+3.
+
+Result
+- 10+ 성공: it goes as intended.
+- 7-9 부분: it works, but with a cost, risk or hard choice (time, resources, incomplete information, exposure, a conditional deal, a hard choice; only what fits the scene).
+- 6- 실패: the action does not happen, and the failure moves the situation (a new threat, a counterattack, an unwelcome fact, a lost chance, things getting worse, an unexpected intervention; only what fits the scene).
+- Never decide the user's character's feelings or choices through the result.
+
+Record each roll once, where the action resolves, as a pair tag:
+<check act="short action" roll="d1,d2" tier="보통" edge="지형" snag="" result="성공"></check>
+English attribute names; separate several edges or snags with ·; never put ">" inside a value.`;
+
+export const diceLine = (d1, d2) => `<dice d1="${d1}" d2="${d2}" />`;
+
+// 2d6 한 번. rand()는 0 이상 1 미만.
+export function roll2d6(rand = Math.random) {
+  const die = () => Math.min(6, Math.floor(rand() * 6) + 1);
+  return { d1: die(), d2: die() };
+}
+
+// 입력이 바뀌었는지 볼 짧은 해시(FNV-1a 32비트).
+export function hashText(text) {
+  let h = 0x811c9dc5;
+  const s = String(text ?? '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+// 따옴표를 구분해 태그 속성을 읽는다. 값 속 ">"도 읽는다. 속성 이름은 영문·숫자·_·-·:.
+export function parseTag(fullMatch, tagName) {
+  const s = String(fullMatch || '');
+  const open = new RegExp(`^\\s*<${tagName}\\b`, 'i').exec(s);
+  if (!open) return null;
+  let i = open[0].length;
+  const attrs = {};
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i])) i++;
+    if (s[i] === '>' || (s[i] === '/' && s[i + 1] === '>')) break;
+    const name = /^[A-Za-z_:][\w:.-]*/.exec(s.slice(i));
+    if (!name) { i++; continue; }
+    i += name[0].length;
+    while (i < s.length && /\s/.test(s[i])) i++;
+    if (s[i] !== '=') { attrs[name[0]] = ''; continue; }
+    i++;
+    while (i < s.length && /\s/.test(s[i])) i++;
+    const q = s[i];
+    let value = '';
+    if (q === '"' || q === "'") {
+      const end = s.indexOf(q, i + 1);
+      value = end < 0 ? s.slice(i + 1) : s.slice(i + 1, end);
+      i = end < 0 ? s.length : end + 1;
+    } else {
+      const m = /^[^\s>]*/.exec(s.slice(i));
+      value = m[0];
+      i += value.length;
+    }
+    attrs[name[0]] = decodeEntities(value);
+  }
+  return attrs;
+}
+
+function decodeEntities(v) {
+  return v.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+// "지형·장비" / "지형, 장비" → 개수(최대 3)
+export function countList(v) {
+  const items = String(v || '').split(/[·,、\/]|\s+및\s+/).map((x) => x.trim()).filter(Boolean);
+  return items;
+}
+
+export function normalizeResult(v) {
+  const s = String(v || '').trim();
+  if (/^(성공|success)/i.test(s)) return '성공';
+  if (/^(부분|partial)/i.test(s)) return '부분';
+  if (/^(실패|fail|miss)/i.test(s)) return '실패';
+  return '';
+}
+
+export function parseRoll(v) {
+  const m = /^\s*([1-6])\s*[,+\s]\s*([1-6])\s*$/.exec(String(v || ''));
+  return m ? { d1: Number(m[1]), d2: Number(m[2]) } : null;
+}
+
+// 엔진 판정. tier가 없거나 모르는 값이면 null(계산 불가).
+export function judge({ d1, d2, tier, edge, snag }) {
+  if (!(tier in TIERS)) return null;
+  const edges = countList(edge).slice(0, EDGE_MAX);
+  const snags = countList(snag).slice(0, EDGE_MAX);
+  const raw = TIERS[tier] + edges.length - snags.length;
+  const mod = Math.max(MOD_MIN, Math.min(MOD_MAX, raw));
+  const total = d1 + d2 + mod;
+  const result = total >= 10 ? '성공' : total >= 7 ? '부분' : '실패';
+  return { mod, raw, total, result, edges, snags, clamped: raw !== mod };
+}
+
+// 판정 칩 내용. rolls: 그 사용자 메시지에 굴린 주사위 기록(오래된 것 → 최신).
+export function chipModel(attrs, rolls) {
+  const list = Array.isArray(rolls) ? rolls : [];
+  const claimed = parseRoll(attrs.roll);
+  let used = null;
+  let note = '';
+  if (claimed) {
+    used = [...list].reverse().find((r) => r.d1 === claimed.d1 && r.d2 === claimed.d2)
+      || [...list].reverse().find((r) => r.d1 === claimed.d2 && r.d2 === claimed.d1) || null;
+    if (!used) note = list.length ? '응답이 적은 주사위가 엔진 기록에 없음' : '엔진 주사위 기록 없음';
+  } else if (list.length) {
+    used = list[list.length - 1];
+    note = '응답에 주사위 표기가 없어 최신 주사위로 계산';
+  } else {
+    note = '엔진 주사위 기록 없음';
+  }
+  const tier = String(attrs.tier || '').trim();
+  const modelResult = normalizeResult(attrs.result);
+  const calc = used ? judge({ d1: used.d1, d2: used.d2, tier, edge: attrs.edge, snag: attrs.snag }) : null;
+  if (used && !calc) note = note || `난이도 「${tier || '없음'}」를 읽지 못함`;
+  const mismatch = !!(calc && modelResult && calc.result !== modelResult);
+  return {
+    act: String(attrs.act || '').trim(),
+    tier,
+    dice: used ? [used.d1, used.d2] : null,
+    calc,
+    modelResult,
+    result: calc ? calc.result : modelResult,
+    mismatch,
+    note,
+  };
+}
+
+// 프롬프트에서 고른 블록 글을 뺀다(매크로가 없는 블록용). 대화 기록 메시지는 건드리지 않는다.
+export function stripBlocks(messages, texts) {
+  const needles = (texts || []).map((t) => String(t || '').trim()).filter((t) => t.length >= 8);
+  if (!needles.length) return { messages, removed: 0 };
+  let removed = 0;
+  const out = [];
+  for (const m of messages) {
+    if (!m || m.__isChatHistory === true || typeof m.content !== 'string') { out.push(m); continue; }
+    let c = m.content;
+    for (const n of needles) {
+      if (c.includes(n)) { c = c.split(n).join(''); removed++; }
+    }
+    if (c === m.content) { out.push(m); continue; }
+    c = c.replace(/\n{3,}/g, '\n\n').trim();
+    if (c) out.push({ ...m, content: c });
+  }
+  return { messages: out, removed };
+}
+
+// 판정 글 + 주사위를 마지막 대화 기록 메시지 바로 앞에 넣는다.
+export function injectJudgment(messages, text) {
+  if (!text) return { messages, at: -1 };
+  const out = messages.slice();
+  let at = -1;
+  for (let i = out.length - 1; i >= 0; i--) if (out[i]?.__isChatHistory === true) { at = i; break; }
+  if (at < 0) at = out.length;
+  out.splice(at, 0, { role: 'system', content: text });
+  return { messages: out, at };
+}
+
+// 이번 생성의 대상 사용자 메시지(대화 기록 중 마지막 user).
+export function lastUserTurn(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.__isChatHistory === true && m.role === 'user' && typeof m.sourceMessageId === 'string' && m.sourceMessageId) {
+      const content = typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p?.text || '').join('') : '';
+      return { id: m.sourceMessageId, content };
+    }
+  }
+  return null;
+}
+
+
+// 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
+const CSS = `
+.dmt-root{padding:12px;display:flex;flex-direction:column;gap:12px;font-size:13px;color:var(--lumiverse-text)}
+.dmt-root h3{margin:0;font-size:13px;font-weight:600}
+.dmt-muted{color:var(--lumiverse-text-muted);font-size:12px;line-height:1.5}
+.dmt-sec{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,8px);background:var(--lumiverse-fill-subtle)}
+.dmt-root textarea{width:100%;box-sizing:border-box;min-height:260px;padding:6px 8px;background:var(--lumiverse-fill);border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);color:var(--lumiverse-text);font:12px/1.5 ui-monospace,monospace;resize:vertical}
+.dmt-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.dmt-btn{padding:6px 10px;border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);background:var(--lumiverse-fill);color:var(--lumiverse-text);cursor:pointer;font:inherit}
+.dmt-btn.dmt-primary{background:var(--lumiverse-primary,#6b5cff);border-color:transparent;color:#fff}
+.dmt-btn:disabled{opacity:.5;cursor:default}
+.dmt-switch{display:flex;gap:8px;align-items:center;font-weight:600}
+.dmt-block{display:flex;gap:6px;align-items:flex-start;padding:3px 0}
+.dmt-block small{color:var(--lumiverse-text-muted)}
+.dmt-status{padding:8px 10px;border-radius:var(--lumiverse-radius,6px);background:var(--lumiverse-fill);font-size:12px}
+.dmt-status.dmt-err{color:var(--lumiverse-danger,#e5484d)}
+`;
+
+// 칩은 그림자 영역 안에 그리므로 앱 스타일과 따로 둔다.
+const CHIP_CSS = `
+:host{display:block}
+.chip{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin:6px 0;padding:6px 10px;border-radius:8px;
+  border:1px solid var(--lumiverse-border,#8884);background:var(--lumiverse-fill-subtle,#8881);font:12.5px/1.45 system-ui,sans-serif;color:var(--lumiverse-text,inherit)}
+.act{font-weight:600}
+.num{font-variant-numeric:tabular-nums;color:var(--lumiverse-text-muted,#888)}
+.res{font-weight:700;padding:0 7px;border-radius:99px;border:1px solid currentColor}
+.res.s{color:#2f9e6b}.res.p{color:#c98a1b}.res.f{color:#d9534f}
+.warn{color:#d9534f;font-size:12px}
+.note{color:var(--lumiverse-text-muted,#888);font-size:11.5px;width:100%}
+button{margin-left:auto;font:11.5px system-ui,sans-serif;padding:2px 8px;border-radius:6px;border:1px solid var(--lumiverse-border,#8886);background:transparent;color:inherit;cursor:pointer}
+`;
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (k in node) node[k] = v;
+    else node.setAttribute(k, v);
+  }
+  for (const c of [].concat(children)) if (c) node.append(c);
+  return node;
+}
+const btn = (text, onclick, opts = {}) => el('button', { class: `dmt-btn${opts.primary ? ' dmt-primary' : ''}`, type: 'button', text, disabled: !!opts.disabled, onclick });
+
+const KEY_PREFIX = 'dmt-check-';
+const keyHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
+
+export function setup(ctx) {
+  const tab = ctx.ui.registerDrawerTab({
+    id: 'dramaturg', title: '드라마투르그', shortName: '드라마',
+    description: '엔진 주사위(2d6)와 판정 칩, 프리셋 블록 제외',
+    keywords: ['dramaturg', 'dice', 'judgment', '드라마투르그', '주사위', '판정'],
+    headerTitle: '드라마투르그',
+  });
+  const removeStyle = typeof ctx.dom?.addStyle === 'function' ? ctx.dom.addStyle(CSS) : null;
+  if (!removeStyle) tab.root.append(el('style', { text: CSS }));
+  const root = el('div', { class: 'dmt-root' });
+  tab.root.append(root);
+
+  let chatId = null;
+  try { chatId = ctx.getActiveChat?.()?.chatId || null; } catch {}
+  let data = null;
+  let judgmentDraft = null;
+  let status = { text: '', error: false };
+  let seq = 0;
+  const pending = new Map(); // requestId → resolve
+
+  const call = (type, extra = {}) => new Promise((resolve) => {
+    const requestId = `${Date.now().toString(36)}-${++seq}`;
+    pending.set(requestId, resolve);
+    ctx.sendToBackend({ requestId, type, chatId, ...extra });
+  });
+  const offBackend = ctx.onBackendMessage((reply) => {
+    const r = pending.get(reply?.requestId);
+    if (!r) return;
+    pending.delete(reply.requestId);
+    r(reply);
+  });
+
+  // 설정 탭 -------------------------------------------------------------------
+  async function load() {
+    const r = await call('load');
+    if (!r.ok) { status = { text: r.error, error: true }; render(); return; }
+    data = r;
+    judgmentDraft = null;
+    render();
+  }
+
+  function render() {
+    root.replaceChildren();
+    if (!chatId) { root.append(el('div', { class: 'dmt-muted', text: '채팅을 열면 설정이 보입니다.' })); return; }
+    if (!data) { root.append(el('div', { class: 'dmt-muted', text: '불러오는 중…' })); return; }
+
+    const toggle = el('input', { type: 'checkbox', checked: data.enabled, onchange: async (e) => {
+      const r = await call('setEnabled', { enabled: e.target.checked });
+      status = r.ok ? { text: r.enabled ? '이 채팅에서 켰습니다.' : '이 채팅에서 껐습니다.', error: false } : { text: r.error, error: true };
+      if (r.ok) data.enabled = r.enabled;
+      render();
+    } });
+    root.append(el('div', { class: 'dmt-sec' }, [
+      el('label', { class: 'dmt-switch' }, [toggle, el('span', { text: '이 채팅에서 드라마투르그 켜기' })]),
+      el('div', { class: 'dmt-muted', text: '켜면 사용자 입력마다 엔진이 2d6을 굴려 판정식과 함께 프롬프트에 넣습니다. 스와이프·다시 생성은 같은 주사위를 씁니다.' }),
+    ]));
+
+    // 블록 제외
+    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '프리셋 블록 제외 (항시)' })]);
+    if (!data.preset) {
+      sec.append(el('div', { class: 'dmt-muted', text: data.presetError ? `프리셋을 읽지 못했습니다: ${data.presetError}` : '이 채팅에 쓰는 프리셋이 없습니다.' }));
+    } else {
+      sec.append(el('div', { class: 'dmt-muted', text: `프리셋 「${data.preset.name || data.preset.id}」. 고른 블록은 드라마투르그가 켜진 채팅에서 늘 빠집니다. 프리셋 자체는 바뀌지 않습니다.` }));
+      const chosen = new Set(data.excluded);
+      for (const b of data.blocks) {
+        const cb = el('input', { type: 'checkbox', checked: chosen.has(b.id), onchange: async (e) => {
+          if (e.target.checked) chosen.add(b.id); else chosen.delete(b.id);
+          const r = await call('setExclude', { presetId: data.preset.id, blockIds: [...chosen] });
+          status = r.ok ? { text: '블록 제외를 저장했습니다.', error: false } : { text: r.error, error: true };
+          if (r.ok) data.excluded = r.excluded;
+          render();
+        } });
+        sec.append(el('label', { class: 'dmt-block' }, [cb, el('span', {}, [
+          document.createTextNode(b.name || '(이름 없음)'),
+          el('small', { text: `  ${b.enabled ? '' : '꺼짐 · '}${b.macro ? '매크로 · ' : ''}${b.size}자` }),
+        ])]));
+      }
+    }
+    root.append(sec);
+
+    // 판정식
+    const custom = data.judgment !== null;
+    const ta = el('textarea', { value: judgmentDraft ?? (data.judgment ?? data.defaultJudgment), oninput: (e) => { judgmentDraft = e.target.value; } });
+    root.append(el('div', { class: 'dmt-sec' }, [
+      el('h3', { text: `판정식 ${custom ? '(고친 것)' : '(기본)'}` }),
+      el('div', { class: 'dmt-muted', text: '매 입력마다 이 글과 <dice> 한 줄이 마지막 대화 기록 바로 앞에 들어갑니다. 칩 계산은 2d6 · 난이도 쉬움+2/보통+1/어려움0/극한−1 · 이득·불리 각 최대 3 · 보정 −3~+3 규칙으로 합니다.' }),
+      ta,
+      el('div', { class: 'dmt-row' }, [
+        btn('저장', async () => {
+          const r = await call('setJudgment', { judgment: ta.value });
+          status = r.ok ? { text: '판정식을 저장했습니다.', error: false } : { text: r.error, error: true };
+          if (r.ok) { data.judgment = r.judgment; judgmentDraft = null; }
+          render();
+        }, { primary: true }),
+        btn('기본값으로', async () => {
+          const r = await call('setJudgment', { judgment: '' });
+          status = r.ok ? { text: '기본 판정식으로 되돌렸습니다.', error: false } : { text: r.error, error: true };
+          if (r.ok) { data.judgment = null; judgmentDraft = null; }
+          render();
+        }, { disabled: !custom }),
+      ]),
+    ]));
+
+    if (status.text) root.append(el('div', { class: `dmt-status${status.error ? ' dmt-err' : ''}`, text: status.text }));
+  }
+
+  // 판정 칩 -------------------------------------------------------------------
+  const slots = new Map(); // key → { chatId, messageId, fullMatch }
+  const diceCache = new Map(); // `${chatId}:${messageId}` → Promise<{rolls}>
+  const offTag = ctx.messages.registerTagInterceptor({
+    tagName: 'check',
+    removeFromMessage: true,
+    displaySlot: (p) => {
+      if (!p.chatId || !p.messageId) return null;
+      const key = `${KEY_PREFIX}${keyHash(`${p.messageId}|${p.displaySwipeIndex}|${p.fullMatch}`)}`;
+      slots.set(key, { chatId: p.chatId, messageId: p.messageId, fullMatch: p.fullMatch });
+      return { key, aspectRatio: 10 };
+    },
+  }, () => {});
+
+  const diceOf = (cid, mid, fresh = false) => {
+    const k = `${cid}:${mid}`;
+    if (fresh || !diceCache.has(k)) diceCache.set(k, call('dice', { chatId: cid, messageId: mid }));
+    return diceCache.get(k);
+  };
+
+  async function mount(span) {
+    const key = span.getAttribute('data-spindle-tag-display-key');
+    const info = slots.get(key);
+    if (!info) return;
+    span.style.aspectRatio = 'auto';
+    span.style.height = 'auto';
+    const shadow = span.shadowRoot ?? span.attachShadow({ mode: 'open' });
+    if (shadow.__dmtKey === key) return;
+    shadow.__dmtKey = key;
+    const attrs = parseTag(info.fullMatch, 'check') || {};
+    const draw = (rolls, busy = false) => {
+      const m = chipModel(attrs, rolls);
+      const cls = m.result === '성공' ? 's' : m.result === '부분' ? 'p' : 'f';
+      const parts = [el('span', { text: '🎲' })];
+      if (m.act) parts.push(el('span', { class: 'act', text: m.act }));
+      if (m.dice && m.calc) {
+        const mod = m.calc.mod >= 0 ? `+${m.calc.mod}` : `${m.calc.mod}`;
+        const bits = [m.tier, ...m.calc.edges.map((x) => `+${x}`), ...m.calc.snags.map((x) => `−${x}`)].filter(Boolean).join(' ');
+        parts.push(el('span', { class: 'num', text: `${m.dice[0]}+${m.dice[1]} ${mod} = ${m.calc.total}  (${bits}${m.calc.clamped ? ', 보정 자름' : ''})` }));
+      } else if (m.dice) {
+        parts.push(el('span', { class: 'num', text: `${m.dice[0]}+${m.dice[1]}` }));
+      }
+      if (m.result) parts.push(el('span', { class: `res ${cls}`, text: m.result }));
+      if (m.mismatch) parts.push(el('span', { class: 'warn', text: `⚠ 응답은 「${m.modelResult}」` }));
+      parts.push(el('button', { type: 'button', text: busy ? '굴리는 중…' : '주사위 다시', disabled: busy, title: '이 입력의 주사위를 새로 굴립니다. 다음 스와이프부터 새 주사위를 씁니다.', onclick: reroll }));
+      if (m.note) parts.push(el('span', { class: 'note', text: m.note }));
+      shadow.replaceChildren(el('style', { text: CHIP_CSS }), el('div', { class: 'chip' }, parts));
+    };
+    const reroll = async () => {
+      draw([], true);
+      const r = await call('reroll', { chatId: info.chatId, messageId: info.messageId });
+      if (r.ok) diceCache.set(`${info.chatId}:${info.messageId}`, Promise.resolve(r));
+      draw(r.ok ? r.rolls : []);
+    };
+    draw([], false);
+    const r = await diceOf(info.chatId, info.messageId);
+    if (shadow.__dmtKey === key) draw(r.ok ? r.rolls : []);
+  }
+
+  const scan = () => {
+    for (const span of document.querySelectorAll(`span[data-spindle-tag-display][data-spindle-tag-display-key^="${KEY_PREFIX}"]`)) {
+      if (span.shadowRoot?.__dmtKey === span.getAttribute('data-spindle-tag-display-key')) continue;
+      mount(span).catch(() => {});
+    }
+  };
+  let scanQueued = false;
+  const observer = new MutationObserver(() => {
+    if (scanQueued) return;
+    scanQueued = true;
+    requestAnimationFrame(() => { scanQueued = false; scan(); });
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+
+  // 채팅 전환·생성 끝 ------------------------------------------------------------
+  const offSwitch = ctx.events.on('CHAT_SWITCHED', (p) => {
+    chatId = p?.chatId || null;
+    data = null; status = { text: '', error: false };
+    diceCache.clear();
+    render();
+    if (chatId) load();
+  });
+  const offGen = ctx.events.on?.('GENERATION_ENDED', () => { diceCache.clear(); setTimeout(scan, 300); });
+  tab.onActivate?.(() => { if (chatId) load(); });
+
+  render();
+  if (chatId) load();
+
+  return () => {
+    observer.disconnect();
+    offTag?.(); offBackend?.(); offSwitch?.(); offGen?.();
+    removeStyle?.();
+  };
+}

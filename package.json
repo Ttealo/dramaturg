@@ -1,0 +1,10 @@
+{
+  "name": "dramaturg",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "test": "node --test test/core.test.js test/service.test.js"
+  }
+}

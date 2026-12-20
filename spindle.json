@@ -1,0 +1,19 @@
+{
+  "version": "0.1.0",
+  "name": "드라마투르그",
+  "identifier": "dramaturg",
+  "author": "Ttealo",
+  "description": "입력마다 엔진이 2d6을 굴려 판정식과 함께 넣고, 응답의 <check> 태그를 판정 칩으로 다시 계산해 보여 준다. 고른 프리셋 블록을 이 확장이 켜진 채팅에서 뺀다.",
+  "permissions": [
+    "interceptor",
+    "macro_interceptor",
+    "presets",
+    "chats",
+    "chat_mutation"
+  ],
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js",
+  "minimum_lumiverse_version": "1.3.0",
+  "github": "https://github.com/Ttealo/dramaturg",
+  "homepage": "https://github.com/Ttealo/dramaturg"
+}

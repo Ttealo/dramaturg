@@ -1,0 +1,99 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { judge, parseTag, chipModel, stripBlocks, injectJudgment, lastUserTurn, roll2d6, hashText, DEFAULT_JUDGMENT } from '../src/core.js';
+
+test('2d6 확률표: 보정 −3~+3, 36가지를 모두 센 값', () => {
+  const expect = { 3: [21, 12, 3], 2: [15, 15, 6], 1: [10, 16, 10], 0: [6, 15, 15], '-1': [3, 12, 21], '-2': [1, 9, 26], '-3': [0, 6, 30] };
+  // 난이도·이득·불리로 원하는 보정을 만든다
+  const setups = { 3: ['쉬움', '지형', ''], 2: ['쉬움', '', ''], 1: ['보통', '', ''], 0: ['어려움', '', ''], '-1': ['극한', '', ''], '-2': ['극한', '', '부상'], '-3': ['극한', '', '부상·어둠'] };
+  for (const [mod, [tier, edge, snag]] of Object.entries(setups)) {
+    const count = [0, 0, 0];
+    for (let a = 1; a <= 6; a++) for (let b = 1; b <= 6; b++) {
+      const r = judge({ d1: a, d2: b, tier, edge, snag });
+      assert.equal(r.mod, Number(mod));
+      count[['성공', '부분', '실패'].indexOf(r.result)]++;
+    }
+    assert.deepEqual(count, expect[mod], `보정 ${mod}`);
+  }
+});
+
+test('이득·불리는 각 3개까지, 보정은 −3~+3으로 자름', () => {
+  assert.equal(judge({ d1: 1, d2: 1, tier: '쉬움', edge: '지형·장비·정보·수', snag: '' }).mod, 3);
+  const r = judge({ d1: 1, d2: 1, tier: '보통', edge: 'a·b·c·d', snag: '' });
+  assert.equal(r.edges.length, 3);
+  assert.equal(r.raw, 4);
+  assert.equal(r.clamped, true);
+  assert.equal(judge({ d1: 6, d2: 6, tier: '극한', edge: '', snag: 'a, b, c, d' }).mod, -3);
+  assert.equal(judge({ d1: 6, d2: 6, tier: '극한', edge: '', snag: 'a, b, c' }).result, '부분');
+  assert.equal(judge({ d1: 6, d2: 6, tier: '모름' }), null);
+});
+
+test('태그 읽기: 따옴표 속 > 와 → 도 읽음', () => {
+  const a = parseTag('<check act="문 > 열기" roll="3,5" tier="보통" edge="지형·장비" snag="" result="성공"></check>', 'check');
+  assert.equal(a.act, '문 > 열기');
+  assert.equal(a.edge, '지형·장비');
+  assert.equal(a.snag, '');
+  assert.equal(parseTag('<check act=\'잠입 → 서재\' tier=어려움 result="부분"></check>', 'check').tier, '어려움');
+  assert.equal(parseTag('<other a="1"></other>', 'check'), null);
+});
+
+test('칩: 엔진 계산과 응답 결과 비교', () => {
+  const rolls = [{ d1: 2, d2: 2, at: 1 }, { d1: 3, d2: 5, at: 2 }];
+  const ok = chipModel({ act: '잠입', roll: '3,5', tier: '보통', edge: '', snag: '', result: '부분' }, rolls);
+  assert.deepEqual(ok.dice, [3, 5]);
+  assert.equal(ok.calc.total, 9);
+  assert.equal(ok.result, '부분');
+  assert.equal(ok.mismatch, false);
+  const bad = chipModel({ roll: '3,5', tier: '보통', result: '성공' }, rolls);
+  assert.equal(bad.mismatch, true);
+  // 다시 굴리기 전 주사위로 쓴 응답도 그 주사위로 계산
+  const old = chipModel({ roll: '2,2', tier: '쉬움', result: '실패' }, rolls);
+  assert.equal(old.calc.total, 6);
+  assert.equal(old.mismatch, false);
+  // 기록에 없는 주사위
+  const fake = chipModel({ roll: '6,6', tier: '쉬움', result: '성공' }, rolls);
+  assert.equal(fake.dice, null);
+  assert.match(fake.note, /엔진 기록에 없음/);
+  // roll 표기가 없으면 최신 주사위
+  assert.deepEqual(chipModel({ tier: '보통', result: '부분' }, rolls).dice, [3, 5]);
+});
+
+test('블록 제외: 대화 기록은 두고, 고른 블록 글만 뺌', () => {
+  const block = '## 판정\nRoll a d20 when the outcome is uncertain.';
+  const msgs = [
+    { role: 'system', content: `운용 규칙\n\n${block}\n\n인물 정보` },
+    { role: 'system', content: block },
+    { role: 'user', content: block, __isChatHistory: true, sourceMessageId: 'u1' },
+  ];
+  const { messages, removed } = stripBlocks(msgs, [block]);
+  assert.equal(removed, 2);
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0].content, '운용 규칙\n\n인물 정보');
+  assert.equal(messages[1].content, block);
+});
+
+test('판정 글은 마지막 대화 기록 바로 앞, 대상은 마지막 사용자 메시지', () => {
+  const msgs = [
+    { role: 'system', content: 'preset' },
+    { role: 'assistant', content: 'a', __isChatHistory: true, sourceMessageId: 'a1' },
+    { role: 'user', content: '서재로 간다', __isChatHistory: true, sourceMessageId: 'u2' },
+    { role: 'system', content: 'post-history' },
+  ];
+  const { messages, at } = injectJudgment(msgs, 'J');
+  assert.equal(at, 2);
+  assert.equal(messages[2].content, 'J');
+  assert.equal(messages[3].sourceMessageId, 'u2');
+  assert.deepEqual(lastUserTurn(msgs), { id: 'u2', content: '서재로 간다' });
+});
+
+test('주사위·해시·기본 판정식', () => {
+  for (let i = 0; i < 200; i++) {
+    const { d1, d2 } = roll2d6();
+    assert.ok(d1 >= 1 && d1 <= 6 && d2 >= 1 && d2 <= 6);
+  }
+  assert.deepEqual(roll2d6(() => 0.9999999), { d1: 6, d2: 6 });
+  assert.equal(hashText('a'), hashText('a'));
+  assert.notEqual(hashText('a'), hashText('b'));
+  assert.match(DEFAULT_JUDGMENT, /-3\.\.\+3/);
+  assert.match(DEFAULT_JUDGMENT, /at most 3 each/);
+});
