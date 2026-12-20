@@ -97,3 +97,13 @@ test('주사위·해시·기본 판정식', () => {
   assert.match(DEFAULT_JUDGMENT, /-3\.\.\+3/);
   assert.match(DEFAULT_JUDGMENT, /at most 3 each/);
 });
+
+test('칩 회차: 몇 번째로 굴린 주사위인지, 다시 굴린 흔적', () => {
+  const rolls = [{ d1: 6, d2: 5, n: 1, by: 'input' }, { d1: 1, d2: 1, n: 2, by: 'reroll' }, { d1: 2, d2: 4, n: 3, by: 'reroll' }];
+  const a = chipModel({ roll: '6,5', tier: '보통', result: '성공' }, rolls);
+  assert.equal(a.round, 1); assert.equal(a.rounds, 3); assert.equal(a.rerolled, false);
+  const b = chipModel({ roll: '2,4', tier: '보통', result: '부분' }, rolls);
+  assert.equal(b.round, 3); assert.equal(b.rerolled, true);
+  // 번호 없는 예전 기록은 순서로
+  assert.equal(chipModel({ roll: '1,1', tier: '보통' }, [{ d1: 6, d2: 5 }, { d1: 1, d2: 1 }]).round, 2);
+});

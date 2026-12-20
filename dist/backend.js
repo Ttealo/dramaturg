@@ -29,7 +29,7 @@ Result
 
 Record each roll once, where the action resolves, as a pair tag:
 <check act="short action" roll="d1,d2" tier="보통" edge="지형" snag="" result="성공"></check>
-English attribute names; separate several edges or snags with ·; never put ">" inside a value.`;
+English attribute names, values in Korean; separate several edges or snags with ·; never put ">" inside a value.`;
 
 export const diceLine = (d1, d2) => `<dice d1="${d1}" d2="${d2}" />`;
 
@@ -139,10 +139,16 @@ export function chipModel(attrs, rolls) {
   const calc = used ? judge({ d1: used.d1, d2: used.d2, tier, edge: attrs.edge, snag: attrs.snag }) : null;
   if (used && !calc) note = note || `난이도 「${tier || '없음'}」를 읽지 못함`;
   const mismatch = !!(calc && modelResult && calc.result !== modelResult);
+  // 회차: 이 입력에서 엔진이 굴린 몇 번째 주사위인지. 다시 굴리면 늘어난다.
+  const round = used ? used.n || list.lastIndexOf(used) + 1 : 0;
+  const rounds = list.reduce((m, r, i) => Math.max(m, r.n || i + 1), 0);
   return {
     act: String(attrs.act || '').trim(),
     tier,
     dice: used ? [used.d1, used.d2] : null,
+    round,
+    rounds,
+    rerolled: used?.by === 'reroll' || round > 1,
     calc,
     modelResult,
     result: calc ? calc.result : modelResult,
@@ -259,6 +265,8 @@ export function createService(api) {
     await writeJson(`dice/${chatId}.json`, map, user);
   }
   const lastAt = (r) => r?.rolls?.[r.rolls.length - 1]?.at || 0;
+  // 회차 번호: 오래된 기록이 잘려도 번호는 이어진다.
+  const nextN = (rolls) => (rolls || []).reduce((m, r, i) => Math.max(m, r.n || i + 1), 0) + 1;
 
   // 이번 생성에 쓸 주사위. 입력이 같으면(스와이프·다시 생성) 같은 주사위.
   async function diceFor(chatId, turn, gen, user, dry) {
@@ -268,9 +276,10 @@ export function createService(api) {
     const current = rec?.rolls?.length ? rec.rolls[rec.rolls.length - 1] : null;
     if (gen === 'continue') return current;
     if (current && rec.hash === hash) return current;
-    const r = { ...roll2d6(rand), at: Date.now() };
+    const keep = rec?.hash === hash ? rec.rolls : [];
+    const r = { ...roll2d6(rand), at: Date.now(), n: nextN(keep), by: 'input' };
     if (dry) return r;
-    map[turn.id] = { hash, rolls: [...(rec?.hash === hash ? rec.rolls : []), r].slice(-MAX_ROLLS) };
+    map[turn.id] = { hash, rolls: [...keep, r].slice(-MAX_ROLLS) };
     await writeDice(chatId, map, user);
     return r;
   }
@@ -370,7 +379,9 @@ export function createService(api) {
         return { excluded: exclude[pid] };
       }
       case 'setJudgment': {
-        const text = typeof payload.judgment === 'string' && payload.judgment.trim() ? payload.judgment : null;
+        const raw = typeof payload.judgment === 'string' ? payload.judgment.replace(/\r\n/g, '\n').trim() : '';
+        // 기본값과 같으면 「기본」으로 저장한다. 그래야 기본 판정식이 바뀌면 따라간다.
+        const text = raw && raw !== DEFAULT_JUDGMENT.trim() ? raw : null;
         const s = await saveSettings(user, { judgment: text });
         return { judgment: s.judgment };
       }
@@ -387,7 +398,7 @@ export function createService(api) {
         if (!userId) throw new Error('앞의 사용자 메시지를 찾지 못했습니다');
         const map = await readDice(chatId, user);
         const rec = map[userId] || { hash: '', rolls: [] };
-        rec.rolls = [...rec.rolls, { ...roll2d6(rand), at: Date.now() }].slice(-MAX_ROLLS);
+        rec.rolls = [...rec.rolls, { ...roll2d6(rand), at: Date.now(), n: nextN(rec.rolls), by: 'reroll' }].slice(-MAX_ROLLS);
         map[userId] = rec;
         await writeDice(chatId, map, user);
         return { userMessageId: userId, rolls: rec.rolls };

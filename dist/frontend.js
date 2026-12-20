@@ -29,7 +29,7 @@ Result
 
 Record each roll once, where the action resolves, as a pair tag:
 <check act="short action" roll="d1,d2" tier="보통" edge="지형" snag="" result="성공"></check>
-English attribute names; separate several edges or snags with ·; never put ">" inside a value.`;
+English attribute names, values in Korean; separate several edges or snags with ·; never put ">" inside a value.`;
 
 export const diceLine = (d1, d2) => `<dice d1="${d1}" d2="${d2}" />`;
 
@@ -139,10 +139,16 @@ export function chipModel(attrs, rolls) {
   const calc = used ? judge({ d1: used.d1, d2: used.d2, tier, edge: attrs.edge, snag: attrs.snag }) : null;
   if (used && !calc) note = note || `난이도 「${tier || '없음'}」를 읽지 못함`;
   const mismatch = !!(calc && modelResult && calc.result !== modelResult);
+  // 회차: 이 입력에서 엔진이 굴린 몇 번째 주사위인지. 다시 굴리면 늘어난다.
+  const round = used ? used.n || list.lastIndexOf(used) + 1 : 0;
+  const rounds = list.reduce((m, r, i) => Math.max(m, r.n || i + 1), 0);
   return {
     act: String(attrs.act || '').trim(),
     tier,
     dice: used ? [used.d1, used.d2] : null,
+    round,
+    rounds,
+    rerolled: used?.by === 'reroll' || round > 1,
     calc,
     modelResult,
     result: calc ? calc.result : modelResult,
@@ -210,6 +216,10 @@ const CSS = `
 .dmt-block small{color:var(--lumiverse-text-muted)}
 .dmt-status{padding:8px 10px;border-radius:var(--lumiverse-radius,6px);background:var(--lumiverse-fill);font-size:12px}
 .dmt-status.dmt-err{color:var(--lumiverse-danger,#e5484d)}
+.dmt-root textarea.dmt-locked{opacity:.75;cursor:default}
+.dmt-badge{font-size:11px;padding:1px 8px;border-radius:99px;border:1px solid currentColor;color:var(--lumiverse-text-muted);white-space:nowrap}
+.dmt-badge-custom{color:var(--lumiverse-primary,#6b5cff)}
+.dmt-badge-edit{color:#c98a1b}
 `;
 
 // 칩은 그림자 영역 안에 그리므로 앱 스타일과 따로 둔다.
@@ -222,6 +232,8 @@ const CHIP_CSS = `
 .res{font-weight:700;padding:0 7px;border-radius:99px;border:1px solid currentColor}
 .res.s{color:#2f9e6b}.res.p{color:#c98a1b}.res.f{color:#d9534f}
 .warn{color:#d9534f;font-size:12px}
+.round{font-size:11.5px;color:var(--lumiverse-text-muted,#888);font-variant-numeric:tabular-nums}
+.round.re{color:#c98a1b}
 .note{color:var(--lumiverse-text-muted,#888);font-size:11.5px;width:100%}
 button{margin-left:auto;font:11.5px system-ui,sans-serif;padding:2px 8px;border-radius:6px;border:1px solid var(--lumiverse-border,#8886);background:transparent;color:inherit;cursor:pointer}
 `;
@@ -324,27 +336,50 @@ export function setup(ctx) {
     }
     root.append(sec);
 
-    // 판정식
+    // 판정식: 평소에는 잠겨 있다. 「고쳐 쓰기」를 눌러야 고칠 수 있고, 바뀐 게 있을 때만 저장할 수 있다.
     const custom = data.judgment !== null;
-    const ta = el('textarea', { value: judgmentDraft ?? (data.judgment ?? data.defaultJudgment), oninput: (e) => { judgmentDraft = e.target.value; } });
+    const saved = data.judgment ?? data.defaultJudgment;
+    const editing = judgmentDraft !== null;
+    const norm = (t) => String(t || '').replace(/\r\n/g, '\n').trim();
+    const changed = editing && norm(judgmentDraft) !== norm(saved);
+    const ta = el('textarea', {
+      value: editing ? judgmentDraft : saved,
+      class: editing ? 'dmt-editing' : 'dmt-locked',
+      oninput: (e) => { judgmentDraft = e.target.value; saveBtn.disabled = norm(judgmentDraft) === norm(saved); },
+    });
+    ta.readOnly = !editing;
+    if (!editing) ta.setAttribute('readonly', ''); else ta.removeAttribute('readonly');
+    const saveBtn = btn('저장', async () => {
+      const r = await call('setJudgment', { judgment: ta.value });
+      if (r.ok) {
+        const wasDefault = r.judgment === null;
+        status = { text: wasDefault ? '기본 판정식과 같아서 「기본 사용」으로 저장했습니다.' : '고친 판정식을 저장했습니다. 이제 이 판정식을 씁니다.', error: false };
+        data.judgment = r.judgment; judgmentDraft = null;
+      } else status = { text: r.error, error: true };
+      render();
+    }, { primary: true, disabled: !changed });
+    const actions = editing
+      ? [saveBtn, btn('취소', () => { judgmentDraft = null; status = { text: '', error: false }; render(); })]
+      : [btn('고쳐 쓰기', () => { judgmentDraft = saved; render(); })];
+    if (!editing && custom) actions.push(btn('기본값으로 되돌리기', async () => {
+      const ok = typeof ctx.ui?.showConfirm === 'function'
+        ? (await ctx.ui.showConfirm({ title: '기본 판정식으로 되돌리기', message: '고친 판정식을 지우고 기본 판정식을 씁니다. 고친 글은 남지 않습니다.' }).catch(() => null))?.confirmed === true
+        : true;
+      if (!ok) return;
+      const r = await call('setJudgment', { judgment: '' });
+      status = r.ok ? { text: '기본 판정식으로 되돌렸습니다.', error: false } : { text: r.error, error: true };
+      if (r.ok) { data.judgment = null; judgmentDraft = null; }
+      render();
+    }));
+    const mode = editing ? '고치는 중' : custom ? '고친 판정식 사용 중' : '기본 판정식 사용 중 · 잠김';
     root.append(el('div', { class: 'dmt-sec' }, [
-      el('h3', { text: `판정식 ${custom ? '(고친 것)' : '(기본)'}` }),
-      el('div', { class: 'dmt-muted', text: '매 입력마다 이 글과 <dice> 한 줄이 마지막 대화 기록 바로 앞에 들어갑니다. 칩 계산은 2d6 · 난이도 쉬움+2/보통+1/어려움0/극한−1 · 이득·불리 각 최대 3 · 보정 −3~+3 규칙으로 합니다.' }),
+      el('div', { class: 'dmt-row' }, [el('h3', { text: '판정식' }), el('span', { class: `dmt-badge${editing ? ' dmt-badge-edit' : custom ? ' dmt-badge-custom' : ''}`, text: mode })]),
+      el('div', { class: 'dmt-muted', text: '매 입력마다 이 글과 <dice> 한 줄이 마지막 대화 기록 바로 앞에 들어갑니다. 칩 계산은 2d6 · 난이도 쉬움+2/보통+1/어려움0/극한−1 · 이득·불리 각 최대 3 · 보정 −3~+3 규칙으로 합니다(글을 고쳐도 칩 계산은 그대로).' }),
+      el('div', { class: 'dmt-muted', text: custom
+        ? '고친 판정식을 쓰는 중이라, 확장이 기본 판정식을 바꿔도 따라가지 않습니다.'
+        : '기본 판정식은 확장이 업데이트되면 함께 바뀝니다. 고치려면 「고쳐 쓰기」를 누르세요.' }),
       ta,
-      el('div', { class: 'dmt-row' }, [
-        btn('저장', async () => {
-          const r = await call('setJudgment', { judgment: ta.value });
-          status = r.ok ? { text: '판정식을 저장했습니다.', error: false } : { text: r.error, error: true };
-          if (r.ok) { data.judgment = r.judgment; judgmentDraft = null; }
-          render();
-        }, { primary: true }),
-        btn('기본값으로', async () => {
-          const r = await call('setJudgment', { judgment: '' });
-          status = r.ok ? { text: '기본 판정식으로 되돌렸습니다.', error: false } : { text: r.error, error: true };
-          if (r.ok) { data.judgment = null; judgmentDraft = null; }
-          render();
-        }, { disabled: !custom }),
-      ]),
+      el('div', { class: 'dmt-row' }, actions),
     ]));
 
     if (status.text) root.append(el('div', { class: `dmt-status${status.error ? ' dmt-err' : ''}`, text: status.text }));
@@ -393,6 +428,8 @@ export function setup(ctx) {
         parts.push(el('span', { class: 'num', text: `${m.dice[0]}+${m.dice[1]}` }));
       }
       if (m.result) parts.push(el('span', { class: `res ${cls}`, text: m.result }));
+      // 엔진 회차: 이 입력에서 몇 번째로 굴린 주사위인지. 다시 굴린 흔적을 남긴다.
+      if (m.round) parts.push(el('span', { class: m.rerolled ? 'round re' : 'round', title: `이 입력에서 엔진이 굴린 ${m.rounds}번 중 ${m.round}번째 주사위`, text: m.rounds > 1 ? `엔진 ${m.round}회차 / ${m.rounds}` : '엔진 1회차' }));
       if (m.mismatch) parts.push(el('span', { class: 'warn', text: `⚠ 응답은 「${m.modelResult}」` }));
       parts.push(el('button', { type: 'button', text: busy ? '굴리는 중…' : '주사위 다시', disabled: busy, title: '이 입력의 주사위를 새로 굴립니다. 다음 스와이프부터 새 주사위를 씁니다.', onclick: reroll }));
       if (m.note) parts.push(el('span', { class: 'note', text: m.note }));

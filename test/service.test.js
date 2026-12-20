@@ -99,3 +99,16 @@ test('설정 불러오기와 칩용 주사위·다시 굴리기', async () => {
   const after = diceIn(await s.intercept(hist('간다'), ctx('swipe')));
   assert.equal(after, `${rr.rolls[1].d1},${rr.rolls[1].d2}`, '다시 굴린 뒤 스와이프는 새 주사위');
 });
+
+test('회차 번호는 굴릴 때마다 늘고, 기본과 같은 판정식은 기본으로 저장', async () => {
+  const api = fakeApi();
+  const s = createService(api);
+  await s.run({ type: 'setEnabled', chatId: 'c1', enabled: true }, 'me');
+  await s.intercept(hist('간다'), ctx('normal'));
+  await s.run({ type: 'reroll', chatId: 'c1', messageId: 'a1' }, 'me');
+  const rr = await s.run({ type: 'reroll', chatId: 'c1', messageId: 'a1' }, 'me');
+  assert.deepEqual(rr.rolls.map((r) => [r.n, r.by]), [[1, 'input'], [2, 'reroll'], [3, 'reroll']]);
+  const { DEFAULT_JUDGMENT } = await import('../src/core.js');
+  assert.equal((await s.run({ type: 'setJudgment', judgment: DEFAULT_JUDGMENT.replace(/\n/g, '\r\n') + '\n' }, 'me')).judgment, null);
+  assert.equal((await s.run({ type: 'setJudgment', judgment: 'custom' }, 'me')).judgment, 'custom');
+});

@@ -65,6 +65,8 @@ export function createService(api) {
     await writeJson(`dice/${chatId}.json`, map, user);
   }
   const lastAt = (r) => r?.rolls?.[r.rolls.length - 1]?.at || 0;
+  // 회차 번호: 오래된 기록이 잘려도 번호는 이어진다.
+  const nextN = (rolls) => (rolls || []).reduce((m, r, i) => Math.max(m, r.n || i + 1), 0) + 1;
 
   // 이번 생성에 쓸 주사위. 입력이 같으면(스와이프·다시 생성) 같은 주사위.
   async function diceFor(chatId, turn, gen, user, dry) {
@@ -74,9 +76,10 @@ export function createService(api) {
     const current = rec?.rolls?.length ? rec.rolls[rec.rolls.length - 1] : null;
     if (gen === 'continue') return current;
     if (current && rec.hash === hash) return current;
-    const r = { ...roll2d6(rand), at: Date.now() };
+    const keep = rec?.hash === hash ? rec.rolls : [];
+    const r = { ...roll2d6(rand), at: Date.now(), n: nextN(keep), by: 'input' };
     if (dry) return r;
-    map[turn.id] = { hash, rolls: [...(rec?.hash === hash ? rec.rolls : []), r].slice(-MAX_ROLLS) };
+    map[turn.id] = { hash, rolls: [...keep, r].slice(-MAX_ROLLS) };
     await writeDice(chatId, map, user);
     return r;
   }
@@ -176,7 +179,9 @@ export function createService(api) {
         return { excluded: exclude[pid] };
       }
       case 'setJudgment': {
-        const text = typeof payload.judgment === 'string' && payload.judgment.trim() ? payload.judgment : null;
+        const raw = typeof payload.judgment === 'string' ? payload.judgment.replace(/\r\n/g, '\n').trim() : '';
+        // 기본값과 같으면 「기본」으로 저장한다. 그래야 기본 판정식이 바뀌면 따라간다.
+        const text = raw && raw !== DEFAULT_JUDGMENT.trim() ? raw : null;
         const s = await saveSettings(user, { judgment: text });
         return { judgment: s.judgment };
       }
@@ -193,7 +198,7 @@ export function createService(api) {
         if (!userId) throw new Error('앞의 사용자 메시지를 찾지 못했습니다');
         const map = await readDice(chatId, user);
         const rec = map[userId] || { hash: '', rolls: [] };
-        rec.rolls = [...rec.rolls, { ...roll2d6(rand), at: Date.now() }].slice(-MAX_ROLLS);
+        rec.rolls = [...rec.rolls, { ...roll2d6(rand), at: Date.now(), n: nextN(rec.rolls), by: 'reroll' }].slice(-MAX_ROLLS);
         map[userId] = rec;
         await writeDice(chatId, map, user);
         return { userMessageId: userId, rolls: rec.rolls };

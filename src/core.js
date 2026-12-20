@@ -29,7 +29,7 @@ Result
 
 Record each roll once, where the action resolves, as a pair tag:
 <check act="short action" roll="d1,d2" tier="보통" edge="지형" snag="" result="성공"></check>
-English attribute names; separate several edges or snags with ·; never put ">" inside a value.`;
+English attribute names, values in Korean; separate several edges or snags with ·; never put ">" inside a value.`;
 
 export const diceLine = (d1, d2) => `<dice d1="${d1}" d2="${d2}" />`;
 
@@ -139,10 +139,16 @@ export function chipModel(attrs, rolls) {
   const calc = used ? judge({ d1: used.d1, d2: used.d2, tier, edge: attrs.edge, snag: attrs.snag }) : null;
   if (used && !calc) note = note || `난이도 「${tier || '없음'}」를 읽지 못함`;
   const mismatch = !!(calc && modelResult && calc.result !== modelResult);
+  // 회차: 이 입력에서 엔진이 굴린 몇 번째 주사위인지. 다시 굴리면 늘어난다.
+  const round = used ? used.n || list.lastIndexOf(used) + 1 : 0;
+  const rounds = list.reduce((m, r, i) => Math.max(m, r.n || i + 1), 0);
   return {
     act: String(attrs.act || '').trim(),
     tier,
     dice: used ? [used.d1, used.d2] : null,
+    round,
+    rounds,
+    rerolled: used?.by === 'reroll' || round > 1,
     calc,
     modelResult,
     result: calc ? calc.result : modelResult,
