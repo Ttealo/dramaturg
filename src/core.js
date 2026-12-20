@@ -205,15 +205,17 @@ export const TAG_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 
 // 붙여 넣은 코드의 props 기본값에서 칸 이름·기본값을 읽는다.
 // 찾는 꼴: `const { a = "", b = "x" } = props` 또는 `function Tag({ a = "", b })`
-export function propsFromCode(code) {
+// 최상위 컴포넌트가 props에서 꺼내는 부분(`const { … } = props` 또는 `function X({ … })`)
+function propsPart(code) {
   const src = String(code || '');
-  let body = null;
   const m1 = /const\s*\{([\s\S]*?)\}\s*=\s*props\b/.exec(src);
-  if (m1) body = m1[1];
-  if (!body) {
-    const m2 = /function\s+[A-Za-z_$][\w$]*\s*\(\s*\{([\s\S]*?)\}\s*(?:=\s*\{\s*\})?\s*\)/.exec(src);
-    if (m2) body = m2[1];
-  }
+  if (m1) return m1[1];
+  const m2 = /function\s+[A-Za-z_$][\w$]*\s*\(\s*\{([\s\S]*?)\}\s*(?:=\s*\{\s*\})?\s*\)/.exec(src);
+  return m2 ? m2[1] : null;
+}
+
+export function propsFromCode(code) {
+  const body = propsPart(code);
   if (!body) return [];
   const out = [];
   for (const raw of splitTop(body)) {
@@ -250,7 +252,8 @@ function splitTop(s) {
 const attrEscape = (v) => String(v).replace(/"/g, '&quot;').replace(/>/g, '→');
 
 // 코드가 태그 안쪽 글(props.children)을 쓰는지
-export const usesBody = (code) => /\bchildren\b/.test(String(code || ''));
+// 안쪽 작은 컴포넌트의 children은 세지 않는다.
+export const usesBody = (code) => /\bprops\.children\b/.test(String(code || '')) || /(^|[,{\s])children\b/.test(propsPart(code) || '');
 
 // 빈 값 형식 줄(쌍태그). 기본값이 있으면 그 값을 보여 준다. 본문을 쓰는 컴포넌트는 태그 사이에 자리 표시.
 export function formatLine(tag, props, body = false) {

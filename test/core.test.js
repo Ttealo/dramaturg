@@ -156,3 +156,10 @@ test('본문(children)은 속성이 아니라 태그 사이 자리로', () => {
   assert.deepEqual(p.map((x) => x.name), ['kind', 'title']);
   assert.equal(formatLine('Feed', p, usesBody(code)), '<Feed kind="a" title="">본문</Feed>');
 });
+
+test('안쪽 컴포넌트의 children은 본문으로 안 셈', () => {
+  const code = 'function Panel(props = {}) { const { a = "" } = props; const Box = ({ title, children }) => children; return null }';
+  assert.equal(usesBody(code), false);
+  assert.equal(usesBody('function P(props = {}) { return props.children }'), true);
+  assert.equal(usesBody('function P({ title, children }) { return children }'), true);
+});
