@@ -331,3 +331,46 @@ export function findTags(text, tag) {
   }
   return out;
 }
+
+// ── 응답 분량 ───────────────────────────────────────────────────────────────
+// 본문 글자 수(공백 포함): 컴포넌트 태그·판정 칩·남은 태그를 뺀다.
+export function proseLength(text) {
+  const s = String(text || '')
+    .replace(/<([A-Za-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/g, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return [...s].length;
+}
+
+export function normLength(v) {
+  if (!v || typeof v !== 'object') return null;
+  const min = Math.floor(Number(v.min)), max = Math.floor(Number(v.max));
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min < 100 || max < min || max > 20000) return null;
+  return { min, max };
+}
+
+// 직전 응답이 짧았으면(목표 하한의 85% 미만) 한 줄을 더 붙인다.
+export function lengthPrompt(len, lastLength = null) {
+  if (!len) return '';
+  const lines = [
+    '# Response length (dramaturg)',
+    `Write ${len.min}–${len.max} characters of narrative prose in this response (Korean characters, spaces included). Component tags, HUD and status lines do not count.`,
+    `Reach at least ${len.min}: develop the scene with action, sensory detail, inner thought and dialogue. Do not pad with summary, repetition or recap. Do not go past ${len.max}; end at a natural beat.`,
+  ];
+  if (Number.isFinite(lastLength) && lastLength < len.min * 0.85) {
+    lines.push(`The previous response had only about ${lastLength} characters of prose, well under the target. Write a fuller scene this time.`);
+  }
+  return lines.join('\n');
+}
+
+// 대화 기록 중 마지막 응답(assistant)의 글.
+export function lastAssistantText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.__isChatHistory === true && m.role === 'assistant') {
+      return typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p?.text || '').join('') : '';
+    }
+  }
+  return null;
+}

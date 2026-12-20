@@ -108,7 +108,7 @@ test('칩 회차: 몇 번째로 굴린 주사위인지, 다시 굴린 흔적', (
   assert.equal(chipModel({ roll: '1,1', tier: '보통' }, [{ d1: 6, d2: 5 }, { d1: 1, d2: 1 }]).round, 2);
 });
 
-import { propsFromCode, formatLine, componentPrompt, trimLedgers, usesBody, findTags } from '../src/core.js';
+import { propsFromCode, formatLine, componentPrompt, trimLedgers, usesBody, findTags, proseLength, normLength, lengthPrompt } from '../src/core.js';
 
 test('형식 줄: props 기본값에서 칸 이름·기본값을 읽음', () => {
   const a = propsFromCode('function StatusPanel(props = {}) {\n const {\n uName = "",\n uState = "양호", // 상태\n purity = 0,\n ...rest } = props; }');
@@ -172,4 +172,16 @@ test('예시 호출에서 태그 찾기: 쌍태그·자기 닫는 태그·값 �
   assert.equal(parseTag(r[0].fullMatch, 'Feed').title, '1 > 2');
   assert.equal(r[1].selfClosing, true);
   assert.equal(r[2].unclosed, true);
+});
+
+test('응답 분량: 본문 글자 수와 프롬프트', () => {
+  assert.equal(proseLength('가나 다\n\n<Panel a="1">숨김</Panel><check v="x"/>라'), 6);
+  assert.equal(normLength({ min: 2000, max: 2500 }).max, 2500);
+  assert.equal(normLength({ min: 3000, max: 2500 }), null);
+  assert.equal(normLength({ min: 50, max: 2500 }), null);
+  const p = lengthPrompt({ min: 2000, max: 2500 }, 600);
+  assert.match(p, /2000–2500/);
+  assert.match(p, /only about 600/);
+  assert.doesNotMatch(lengthPrompt({ min: 2000, max: 2500 }, 1900), /previous/);
+  assert.equal(lengthPrompt(null), '');
 });

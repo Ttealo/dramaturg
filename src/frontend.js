@@ -281,20 +281,37 @@ export function setup(ctx) {
     sec.append(el('label', { class: 'dmt-switch' }, [judg, el('span', { text: '판정 사용 (엔진 2d6)' })]),
       el('div', { class: 'dmt-muted', text: '켜면 입력마다 엔진이 2d6을 굴려 판정식과 함께 넣고, 아래 「프리셋 블록 제외」도 적용합니다. 끄면 주사위·판정식·블록 제외가 모두 빠집니다.' }));
     const sets = data.sets || [];
-    sec.append(el('div', { class: 'dmt-label', text: '이 채팅에서 쓸 묶음 (여러 개 가능)' }));
-    if (!sets.length) sec.append(el('div', { class: 'dmt-muted', text: '아직 묶음이 없습니다. 아래 「묶음」에서 만드세요.' }));
-    const on = new Set(data.chatSets || []);
-    for (const s of sets) {
-      const cb = el('input', { type: 'checkbox', checked: on.has(s.id), onchange: async (e) => {
-        if (e.target.checked) on.add(s.id); else on.delete(s.id);
-        const order = sets.map((x) => x.id).filter((id) => on.has(id));
-        const r = await call('setChat', { sets: order });
-        if (done(r, '이 채팅의 묶음을 저장했습니다.')) data.chatSets = r.chatSets;
-        render();
-      } });
-      const used = s.components.filter((k) => k.enabled).length;
+    const byId = new Map(sets.map((x) => [x.id, x]));
+    const chosen = (data.chatSets || []).filter((id) => byId.has(id));
+    const on = new Set(chosen);
+    const saveSets = async (order, msg) => {
+      const r = await call('setChat', { sets: order });
+      if (done(r, msg)) data.chatSets = r.chatSets;
+      render();
+    };
+    sec.append(el('div', { class: 'dmt-label', text: '이 채팅에서 쓰는 묶음' }),
+      el('div', { class: 'dmt-muted', text: '위에 있는 묶음이 먼저 들어가고, 같은 태그가 있으면 위쪽 묶음 것으로 그립니다.' }));
+    if (!chosen.length) sec.append(el('div', { class: 'dmt-muted', text: sets.length ? '아직 넣은 묶음이 없습니다. 아래에서 골라 추가하세요.' : '아직 묶음이 없습니다. 아래 「묶음」에서 만들거나 파일에서 가져오세요.' }));
+    chosen.forEach((id, n) => {
+      const s = byId.get(id);
+      const comps = s.components.filter((k) => k.enabled && !k.broken);
       const g = s.guides.filter((x) => x.enabled).length;
-      sec.append(el('label', { class: 'dmt-block' }, [cb, el('span', {}, [document.createTextNode(s.name), el('small', { text: `  컴포넌트 ${used} · 지침 ${g}` })])]));
+      const move = (d) => { const o = chosen.slice(); [o[n], o[n + d]] = [o[n + d], o[n]]; saveSets(o, '순서를 바꿨습니다.'); };
+      sec.append(el('div', { class: 'dmt-item' }, [
+        el('b', { text: `${n + 1}. ${s.name}` }),
+        el('span', { class: 'dmt-muted dmt-grow', text: `${comps.map((k) => `<${k.tag}>`).join(' ') || '컴포넌트 없음'} · 지침 ${g}` }),
+        btn('↑', () => move(-1), { disabled: n === 0 }),
+        btn('↓', () => move(1), { disabled: n === chosen.length - 1 }),
+        btn('빼기', () => saveSets(chosen.filter((x) => x !== id), `「${s.name}」을 이 채팅에서 뺐습니다.`)),
+      ]));
+    });
+    const rest = sets.filter((x) => !on.has(x.id));
+    if (rest.length) {
+      const pick = el('select', {}, rest.map((x) => el('option', { value: x.id, text: `${x.name} (컴포넌트 ${x.components.filter((k) => k.enabled).length} · 지침 ${x.guides.filter((g) => g.enabled).length})` })));
+      sec.append(el('div', { class: 'dmt-row' }, [pick, btn('묶음 추가', () => {
+        const s = byId.get(pick.value);
+        if (s) saveSets([...chosen, s.id], `「${s.name}」을 이 채팅에 넣었습니다.`);
+      }, { primary: true })]));
     }
     // 켠 묶음끼리 같은 태그가 있으면 알림(앞 묶음 것을 씀)
     const seen = new Map(); const dup = [];
@@ -312,6 +329,21 @@ export function setup(ctx) {
         render();
       }),
     ]), el('div', { class: 'dmt-muted', text: '프롬프트에는 형식 줄과 지침만 들어갑니다. JSX 코드는 화면에서 태그를 그릴 때만 씁니다. 그보다 오래된 기록장 태그는 프롬프트에서만 빠지고, 저장된 메시지는 그대로입니다.' }));
+
+    // 응답 분량
+    const len = data.chatLength;
+    const lenOn = el('input', { type: 'checkbox', checked: !!len });
+    const lmin = el('input', { type: 'number', min: 100, max: 20000, step: 100, value: String(len?.min ?? 2000), style: 'width:90px' });
+    const lmax = el('input', { type: 'number', min: 100, max: 20000, step: 100, value: String(len?.max ?? 2500), style: 'width:90px' });
+    const saveLen = async () => {
+      const r = await call('setChat', { length: lenOn.checked ? { min: Number(lmin.value), max: Number(lmax.value) } : null });
+      if (done(r, r.chatLength ? `응답 분량을 ${r.chatLength.min}~${r.chatLength.max}자로 맞춥니다.` : '응답 분량을 정하지 않습니다.')) data.chatLength = r.chatLength;
+      render();
+    };
+    lenOn.onchange = saveLen;
+    sec.append(el('label', { class: 'dmt-switch' }, [lenOn, el('span', { text: '응답 분량 정하기' })]));
+    if (len) sec.append(el('div', { class: 'dmt-row' }, [lmin, el('span', { class: 'dmt-muted', text: '~' }), lmax, el('span', { class: 'dmt-muted', text: '자' }), btn('저장', saveLen)]));
+    sec.append(el('div', { class: 'dmt-muted', text: '본문 글자 수(공백 포함, 태그·HUD 제외)를 사용자 입력 바로 앞에 알려 줍니다. 직전 응답이 하한보다 많이 짧았으면 한 줄을 더 붙입니다. 모델의 최대 출력 토큰이 작으면 중간에 끊기니 프리셋에서 넉넉히(한국어 2,500자면 4,000 이상) 잡아 두세요.' }));
     root.append(sec);
   }
 

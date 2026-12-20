@@ -209,3 +209,23 @@ test('첨부 파일', async () => {
   await s.run({ type: 'fileDelete', name: 'table.json' }, 'me');
   assert.equal((await s.run({ type: 'components' }, 'me')).files.length, 0);
 });
+
+test('응답 분량만 켠 채팅: 분량 글만 사용자 입력 바로 앞에', async () => {
+  const s = createService(fakeApi());
+  await assert.rejects(s.run({ type: 'setChat', chatId: 'c9', length: { min: 3000, max: 100 } }, 'me'));
+  const r = await s.run({ type: 'setChat', chatId: 'c9', length: { min: 2000, max: 2500 } }, 'me');
+  assert.deepEqual(r.chatLength, { min: 2000, max: 2500 });
+  const msgs = [
+    { role: 'user', content: '처음', __isChatHistory: true, sourceMessageId: 'u1' },
+    { role: 'assistant', content: '짧은 응답'.repeat(20), __isChatHistory: true, sourceMessageId: 'a1' },
+    { role: 'user', content: '다음', __isChatHistory: true, sourceMessageId: 'u2' },
+  ];
+  const out = await s.intercept(msgs, { chatId: 'c9', userId: 'me', generationType: 'normal' });
+  assert.equal(out.breakdown.length, 1);
+  assert.equal(out.breakdown[0].name, '드라마투르그 · 분량');
+  assert.equal(out.messages[out.breakdown[0].messageIndex + 1].content, '다음');
+  assert.match(out.messages[out.breakdown[0].messageIndex].content, /only about 100/);
+  const off = await s.run({ type: 'setChat', chatId: 'c9', length: null }, 'me');
+  assert.equal(off.chatLength, null);
+  assert.equal(await s.intercept(msgs, { chatId: 'c9', userId: 'me', generationType: 'normal' }), msgs);
+});

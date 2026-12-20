@@ -332,12 +332,55 @@ export function findTags(text, tag) {
   return out;
 }
 
+// ── 응답 분량 ───────────────────────────────────────────────────────────────
+// 본문 글자 수(공백 포함): 컴포넌트 태그·판정 칩·남은 태그를 뺀다.
+export function proseLength(text) {
+  const s = String(text || '')
+    .replace(/<([A-Za-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/g, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return [...s].length;
+}
+
+export function normLength(v) {
+  if (!v || typeof v !== 'object') return null;
+  const min = Math.floor(Number(v.min)), max = Math.floor(Number(v.max));
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min < 100 || max < min || max > 20000) return null;
+  return { min, max };
+}
+
+// 직전 응답이 짧았으면(목표 하한의 85% 미만) 한 줄을 더 붙인다.
+export function lengthPrompt(len, lastLength = null) {
+  if (!len) return '';
+  const lines = [
+    '# Response length (dramaturg)',
+    `Write ${len.min}–${len.max} characters of narrative prose in this response (Korean characters, spaces included). Component tags, HUD and status lines do not count.`,
+    `Reach at least ${len.min}: develop the scene with action, sensory detail, inner thought and dialogue. Do not pad with summary, repetition or recap. Do not go past ${len.max}; end at a natural beat.`,
+  ];
+  if (Number.isFinite(lastLength) && lastLength < len.min * 0.85) {
+    lines.push(`The previous response had only about ${lastLength} characters of prose, well under the target. Write a fuller scene this time.`);
+  }
+  return lines.join('\n');
+}
+
+// 대화 기록 중 마지막 응답(assistant)의 글.
+export function lastAssistantText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.__isChatHistory === true && m.role === 'assistant') {
+      return typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p?.text || '').join('') : '';
+    }
+  }
+  return null;
+}
+
 
 // 드라마투르그 · 백엔드 서비스. 저장은 확장 사용자별 저장소(userStorage)만 쓴다.
 //   settings.json      { judgment: string|null, exclude: { [presetId]: string[] }, files: FileMeta[], ledgerKeep: number, sets: id[], jsx: id[] }
 //   sets/<id>.json      묶음 { id, name, header, components: [{ id, tag, kind, source, code, jsxId, formatLine, enabled }], guides: [{ id, name, text, enabled }] }
 //   jsx/<id>.json       JSX 보관함 { id, name, tag, code }  (묶음의 컴포넌트가 source:'link'로 불러 씀)
-//   chats/<chatId>.json { judgment: boolean, sets: id[] }   (판정 사용, 이 채팅에서 쓰는 묶음들)
+//   chats/<chatId>.json { judgment: boolean, sets: id[], length: {min,max}|null }   (판정 사용, 이 채팅에서 쓰는 묶음들, 응답 분량)
 //   files/<name>        첨부 파일 원본(이미지·JSON 등)
 //   dice/<chatId>.json  { [userMessageId]: { hash, rolls: [{ d1, d2, at }] } }
 const ID_RE = /^[\w-]{1,128}$/;
@@ -405,6 +448,7 @@ export function createService(api) {
     const rec = {
       judgment: typeof raw?.judgment === 'boolean' ? raw.judgment : raw?.enabled === true,
       sets: Array.isArray(raw?.sets) ? raw.sets.filter(validId) : [],
+      length: normLength(raw?.length),
     };
     c.enabled.set(chatId, rec);
     return rec;
@@ -472,7 +516,7 @@ export function createService(api) {
       const rec = await chatRec(chatId, user);
       const c = await userCache(user);
       const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
-      if (!rec.judgment && !active.length) return messages;
+      if (!rec.judgment && !active.length && !rec.length) return messages;
       let list = Array.isArray(messages) ? messages : [];
 
       // 블록 제외(매크로가 없는 블록): 판정을 쓸 때만, 지금 프리셋의 고른 블록 글을 뺀다.
@@ -514,6 +558,15 @@ export function createService(api) {
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 형식' });
       }
+      // 응답 분량: 맨 마지막(사용자 입력 바로 앞)에. 직전 응답이 짧았으면 한 줄 더.
+      if (rec.length) {
+        const prev = lastAssistantText(list);
+        const lenText = lengthPrompt(rec.length, prev == null ? null : proseLength(prev));
+        const r = injectJudgment(list, lenText);
+        list = r.messages;
+        for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 분량' });
+      }
       return breakdown.length ? { messages: list, breakdown } : list;
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
@@ -549,6 +602,7 @@ export function createService(api) {
         const rec = await chatRec(chatId, user);
         out.chatJudgment = rec.judgment;
         out.chatSets = rec.sets.filter((id) => c.sets.has(id));
+        out.chatLength = rec.length;
         try {
           const active = await api.presets.getActive(chatId, user);
           const pid = active?.preset_id || null;
@@ -570,8 +624,16 @@ export function createService(api) {
         const patch = {};
         if (typeof payload.judgment === 'boolean') patch.judgment = payload.judgment;
         if (Array.isArray(payload.sets)) patch.sets = [...new Set(payload.sets.filter((id) => validId(id) && c.sets.has(id)))];
+        if ('length' in payload) {
+          if (payload.length == null) patch.length = null;
+          else {
+            const len = normLength(payload.length);
+            if (!len) throw new Error('분량은 100~20000자, 최소 ≤ 최대로 적어 주세요.');
+            patch.length = len;
+          }
+        }
         const rec = await saveChatRec(chatId, user, patch);
-        return { chatJudgment: rec.judgment, chatSets: rec.sets };
+        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length };
       }
       case 'setExclude': {
         const pid = payload.presetId;
