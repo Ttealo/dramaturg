@@ -785,6 +785,13 @@ export function setup(ctx) {
         if (s) saveSets([...chosen, s.id], `「${s.name}」을 이 채팅에 넣었습니다.`);
       }, { primary: true })]));
     }
+    // 상태 읽기 알림: 이 채팅의 묶음에 상태 읽기가 하나도 없으면 다른 확장과 연결되지 않는다.
+    if (!chosen.some((id) => byId.get(id)?.read)) {
+      const withRead = sets.filter((x) => x.read && !on.has(x.id)).map((x) => `「${x.name}」`);
+      sec.append(el('div', { class: 'dmt-warn', text: withRead.length
+        ? `상태 읽기가 정해진 묶음 ${withRead.join(', ')}이(가) 이 채팅에 들어 있지 않습니다. 위 「묶음 추가」로 넣어야 시간·장소·인물을 다른 확장(폰 등)과 연결합니다.`
+        : '상태 읽기가 정해진 묶음이 없어 시간·장소·인물을 다른 확장(폰 등)과 연결하지 않습니다. 묶음을 열어 「상태 읽기」를 채우세요.' }));
+    }
     // 지금 상태(상태 읽기가 있는 묶음을 쓸 때)
     const cs = data.chatState;
     if (cs?.read) {
