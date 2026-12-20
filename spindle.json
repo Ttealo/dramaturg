@@ -1,9 +1,9 @@
 {
-  "version": "0.2.3",
+  "version": "0.3.0",
   "name": "드라마투르그",
   "identifier": "dramaturg",
   "author": "Ttealo",
-  "description": "입력마다 엔진이 2d6을 굴려 판정식과 함께 넣고, 응답의 <check> 태그를 판정 칩으로 다시 계산해 보여 준다. 고른 프리셋 블록을 이 확장이 켜진 채팅에서 뺀다.",
+  "description": "응답 속 데이터 태그를 화면에서만 JSX 컴포넌트로 그리는 묶음(JSX + 지침), 채팅별 2d6 엔진 판정과 판정 칩, 응답 분량, 상태 읽기(시간·장소·만난 인물을 채팅 메타데이터로).",
   "permissions": [
     "interceptor",
     "macro_interceptor",

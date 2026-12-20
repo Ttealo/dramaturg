@@ -108,7 +108,7 @@ test('칩 회차: 몇 번째로 굴린 주사위인지, 다시 굴린 흔적', (
   assert.equal(chipModel({ roll: '1,1', tier: '보통' }, [{ d1: 6, d2: 5 }, { d1: 1, d2: 1 }]).round, 2);
 });
 
-import { propsFromCode, formatLine, componentPrompt, trimLedgers, usesBody, findTags, proseLength, normLength, lengthPrompt } from '../src/core.js';
+import { propsFromCode, formatLine, componentPrompt, trimLedgers, usesBody, findTags, proseLength, normLength, lengthPrompt, normRead, readTurn, foldState, hudValue, stateMeta } from '../src/core.js';
 
 test('형식 줄: props 기본값에서 칸 이름·기본값을 읽음', () => {
   const a = propsFromCode('function StatusPanel(props = {}) {\n const {\n uName = "",\n uState = "양호", // 상태\n purity = 0,\n ...rest } = props; }');
@@ -184,4 +184,30 @@ test('응답 분량: 본문 글자 수와 프롬프트', () => {
   assert.match(p, /only about 600/);
   assert.doesNotMatch(lengthPrompt({ min: 2000, max: 2500 }, 1900), /previous/);
   assert.equal(lengthPrompt(null), '');
+});
+
+test('상태 읽기: HUD 표시와 기록장 칸, 이어받기·비우기', () => {
+  const read = normRead({ tag: 'Panel', time: { from: 'hud', key: '📅 🕒' }, place: { from: 'hud', key: '📍' }, cast: { from: 'attr', key: 'relations' } });
+  const hud = '📖 1화｜📅2026년 5월 2일(토)｜🕒18:02 🌙｜📍도서관, 3층 열람실\n\n본문 📍가짜는 태그 안';
+  assert.equal(hudValue(hud, '📅 🕒'), '2026년 5월 2일(토) 18:02 🌙');
+  assert.equal(hudValue('<Panel a="📍속">x</Panel>본문', '📍'), undefined, '태그 안은 안 읽음');
+  const msgs = [
+    { id: 'a1', role: 'assistant', content: hud + '\n<Panel relations="리아;👀인지;0|  보른 ;적대"></Panel>' },
+    { id: 'u2', role: 'user', content: '📍사용자 글은 안 읽음' },
+    { id: 'a2', role: 'assistant', content: '📅2026년 5월 2일(토)｜🕒19:10\n<Panel uName="x"></Panel>' },
+    { id: 'a3', role: 'assistant', content: '장면만, HUD 없음' },
+    { id: 'a4', role: 'assistant', content: '<Panel relations=""></Panel>' },
+  ];
+  const st = foldState(msgs, read);
+  assert.equal(st.time, '2026년 5월 2일(토) 19:10');
+  assert.equal(st.src.time, 'a2');
+  assert.equal(st.place, '도서관, 3층 열람실', '장소 없는 응답은 앞 값을 이음');
+  assert.deepEqual(st.cast, [], '일부러 비운 칸은 비움');
+  assert.deepEqual(st.met, ['리아', '보른'], '만난 인물은 남음');
+  assert.equal(st.turns, 3);
+  const meta = stateMeta(read, st, [{ id: 'd:미나', name: '미나' }]);
+  assert.deepEqual(meta.cast.map((c) => c.name), ['미나', '리아', '보른']);
+  assert.equal(normRead({ time: { from: 'attr', key: 'now' } }), null, '칸에서 읽으려면 태그가 있어야 함');
+  assert.equal(normRead({ tag: 'P' }), null);
+  assert.deepEqual(readTurn('x', null), {});
 });

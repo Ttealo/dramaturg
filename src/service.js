@@ -1,4 +1,4 @@
-import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText } from './core.js';
+import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta } from './core.js';
 
 // 드라마투르그 · 백엔드 서비스. 저장은 확장 사용자별 저장소(userStorage)만 쓴다.
 //   settings.json      { judgment: string|null, exclude: { [presetId]: string[] }, files: FileMeta[], ledgerKeep: number, sets: id[], jsx: id[] }
@@ -129,6 +129,44 @@ export function createService(api) {
     return r;
   }
 
+  // 상태 읽기 → 채팅 메타데이터 dramaturg -------------------------------------
+  // 이 채팅에서 쓰는 묶음 중 상태 읽기가 있는 첫 묶음을 따른다. 다른 확장이 읽는다.
+  const chatRead = (c, rec) => rec.sets.map((id) => c.sets.get(id)).find((x) => x?.read)?.read || null;
+  const metaSig = new Map(); // chatId → 마지막으로 쓴 값(같으면 다시 안 씀)
+  async function syncMeta(chatId, user, msgs = null) {
+    if (!api.chats?.get || !api.chats?.update) return null;
+    const c = await userCache(user);
+    const rec = await chatRec(chatId, user);
+    const read = chatRead(c, rec);
+    const chat = await api.chats.get(chatId, user);
+    if (!chat) return null;
+    const prev = chat.metadata?.dramaturg ?? null;
+    let next = null;
+    if (read) {
+      let list = msgs;
+      if (!list && api.chat?.getMessages) {
+        try {
+          const raw = await api.chat.getMessages(chatId);
+          list = (Array.isArray(raw) ? raw : []).map((m) => ({ id: m.id, role: m.role || (m.is_user ? 'user' : 'assistant'), content: typeof m.content === 'string' ? m.content : '' }));
+        } catch { list = []; }
+      }
+      const sameRead = prev && JSON.stringify(prev.read) === JSON.stringify(read);
+      next = stateMeta(read, foldState(list || [], read), sameRead ? prev.cast : []);
+    }
+    const sig = JSON.stringify(next);
+    if (sig === JSON.stringify(prev)) { metaSig.set(chatId, sig); return next; }
+    const md = { ...(chat.metadata || {}) };
+    if (next) md.dramaturg = next; else delete md.dramaturg;
+    await api.chats.update(chatId, { metadata: md }, user);
+    metaSig.set(chatId, sig);
+    return next;
+  }
+  const historyAsChat = (list) => list.filter((m) => m?.__isChatHistory === true && (m.role === 'user' || m.role === 'assistant')).map((m) => ({
+    id: typeof m.sourceMessageId === 'string' ? m.sourceMessageId : '',
+    role: m.role,
+    content: typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p?.text || '').join('') : '',
+  }));
+
   // 인터셉터 -----------------------------------------------------------------
   async function intercept(messages, context) {
     try {
@@ -142,6 +180,10 @@ export function createService(api) {
       const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
       if (!rec.judgment && !active.length && !rec.length) return messages;
       let list = Array.isArray(messages) ? messages : [];
+      // 상태 읽기: 자르기 전 대화 기록으로 채팅 메타데이터를 맞춘다(뒤에 도는 다른 확장이 읽음).
+      if (active.some((x) => x.read) && !context.isDryRun) {
+        try { await syncMeta(chatId, user, historyAsChat(list)); } catch (e) { try { api.log?.warn?.(`드라마투르그: 상태를 쓰지 못했습니다 — ${e?.message || e}`); } catch {} }
+      }
 
       // 블록 제외(매크로가 없는 블록): 판정을 쓸 때만, 지금 프리셋의 고른 블록 글을 뺀다.
       const presetId = context.presetId;
@@ -227,6 +269,7 @@ export function createService(api) {
         out.chatJudgment = rec.judgment;
         out.chatSets = rec.sets.filter((id) => c.sets.has(id));
         out.chatLength = rec.length;
+        try { out.chatState = (await api.chats?.get?.(chatId, user))?.metadata?.dramaturg || null; } catch { out.chatState = null; }
         try {
           const active = await api.presets.getActive(chatId, user);
           const pid = active?.preset_id || null;
@@ -257,7 +300,9 @@ export function createService(api) {
           }
         }
         const rec = await saveChatRec(chatId, user, patch);
-        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length };
+        let chatState = null;
+        if ('sets' in patch) { try { chatState = await syncMeta(chatId, user); } catch {} }
+        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, ...('sets' in patch ? { chatState } : {}) };
       }
       case 'setExclude': {
         const pid = payload.presetId;
@@ -369,6 +414,10 @@ export function createService(api) {
         const s = await saveSettings(user, { ledgerKeep: n });
         return { ledgerKeep: s.ledgerKeep };
       }
+      case 'refreshState': {
+        if (!validId(chatId)) throw new Error('채팅이 없습니다');
+        return { chatState: await syncMeta(chatId, user) };
+      }
       case 'fileUpload': {
         const name = String(payload.name || '').trim();
         if (!FILE_NAME_RE.test(name) || name.startsWith('.')) throw new Error('파일 이름에 쓸 수 없는 글자가 있습니다.');
@@ -467,7 +516,15 @@ export function createService(api) {
       gnames.add(gname);
       return { id: validId(g.id) ? g.id : newId('g'), name: gname, text, enabled: g.enabled !== false };
     });
-    return { id: validId(x.id) ? x.id : newId('s'), name, header: x.header !== false, components, guides: gl, updatedAt: Date.now() };
+    // 상태 읽기: 칸에서 읽는 태그는 이 묶음의 컴포넌트여야 한다.
+    let read = null;
+    if (x.read) {
+      read = normRead(x.read);
+      const usesAttr = read && [read.time, read.place, read.cast].some((v) => v?.from === 'attr');
+      if (read && usesAttr && !components.some((k) => k.tag === read.tag)) throw new Error(`상태 읽기: 「${read.tag}」는 이 묶음의 컴포넌트가 아닙니다.`);
+      if (read && !usesAttr) read.tag = '';
+    }
+    return { id: validId(x.id) ? x.id : newId('s'), name, header: x.header !== false, components, guides: gl, read, updatedAt: Date.now() };
   }
 
   async function precedingUser(chatId, messageId) {
@@ -500,6 +557,7 @@ function cleanSet(x) {
     id: typeof x.id === 'string' ? x.id : undefined,
     name: String(x.name || ''),
     header: x.header !== false,
+    read: normRead(x.read),
     components: (Array.isArray(x.components) ? x.components : []).filter((k) => k && typeof k === 'object').map((k) => ({
       id: typeof k.id === 'string' ? k.id : undefined, tag: String(k.tag || ''), kind: k.kind === 'card' ? 'card' : 'ledger',
       source: k.source === 'link' ? 'link' : 'inline', code: String(k.code || ''), jsxId: String(k.jsxId || ''),

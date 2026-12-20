@@ -229,3 +229,48 @@ test('응답 분량만 켠 채팅: 분량 글만 사용자 입력 바로 앞에'
   assert.equal(off.chatLength, null);
   assert.equal(await s.intercept(msgs, { chatId: 'c9', userId: 'me', generationType: 'normal' }), msgs);
 });
+
+test('상태 읽기: 묶음 저장 검사, 채팅 메타데이터 쓰기·지우기', async () => {
+  const api = fakeApi();
+  const chats = new Map([['c5', { id: 'c5', metadata: { other: 1 } }]]);
+  let writes = 0;
+  api.chats = { get: async (id) => chats.get(id) || null, update: async (id, patch) => { writes++; chats.set(id, { ...chats.get(id), ...patch }); } };
+  const stored = [
+    { id: 'a0', role: 'assistant', content: '📅3월 1일｜🕒09:00｜📍집\n<Panel relations="리아;친구"></Panel>' },
+    { id: 'u1', role: 'user', content: '나간다' },
+  ];
+  api.chat.getMessages = async () => stored;
+  const s = createService(api);
+  const PANEL = 'function Panel(props = {}) { const { relations = "" } = props; return null }';
+  const read = { tag: 'Panel', time: { from: 'hud', key: '📅 🕒' }, place: { from: 'hud', key: '📍' }, cast: { from: 'attr', key: 'relations' } };
+  await assert.rejects(s.run({ type: 'saveSet', set: { name: 'X', components: [], read } }, 'me'), /컴포넌트가 아닙니다/);
+  const { set } = await s.run({ type: 'saveSet', set: { name: 'A', components: [{ tag: 'Panel', kind: 'ledger', code: PANEL }], read } }, 'me');
+  assert.equal(set.read.tag, 'Panel');
+
+  const r = await s.run({ type: 'setChat', chatId: 'c5', sets: [set.id] }, 'me');
+  assert.equal(r.chatState.state.time, '3월 1일 09:00');
+  assert.equal(chats.get('c5').metadata.other, 1, '다른 메타데이터는 그대로');
+  assert.deepEqual(chats.get('c5').metadata.dramaturg.cast, [{ id: 'd:리아', name: '리아', aliases: [] }]);
+
+  // 생성 때: 대화 기록에서 다시 계산. 새 인물은 더해지고, 앞에 만난 인물은 남는다.
+  const hist = [
+    { role: 'assistant', content: stored[0].content, __isChatHistory: true, sourceMessageId: 'a0' },
+    { role: 'assistant', content: '🕒10:30｜📍시장\n<Panel relations="보른;상인"></Panel>', __isChatHistory: true, sourceMessageId: 'a1' },
+    { role: 'user', content: '산다', __isChatHistory: true, sourceMessageId: 'u2' },
+  ];
+  await s.intercept(hist, { chatId: 'c5', userId: 'me', generationType: 'normal' });
+  const md = chats.get('c5').metadata.dramaturg;
+  assert.equal(md.state.time, '10:30');
+  assert.equal(md.state.place, '시장');
+  assert.equal(md.state.src.place, 'a1');
+  assert.deepEqual(md.cast.map((x) => x.name), ['리아', '보른']);
+  const n = writes;
+  await s.intercept(hist, { chatId: 'c5', userId: 'me', generationType: 'normal' });
+  assert.equal(writes, n, '같으면 다시 안 씀');
+  await s.intercept(hist, { chatId: 'c5', userId: 'me', generationType: 'normal', isDryRun: true });
+  assert.equal(writes, n, '미리 보기(dry run)에서는 안 씀');
+
+  await s.run({ type: 'setChat', chatId: 'c5', sets: [] }, 'me');
+  assert.equal('dramaturg' in chats.get('c5').metadata, false, '묶음을 빼면 지움');
+  assert.equal(chats.get('c5').metadata.other, 1);
+});

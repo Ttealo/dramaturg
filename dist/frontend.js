@@ -375,6 +375,102 @@ export function lastAssistantText(messages) {
   return null;
 }
 
+// ── 3단계: 상태 읽기 ─────────────────────────────────────────────────────────
+// 묶음마다 어디서 시간·장소·인물을 읽을지 정한다.
+//   read = { tag, time: { from: 'hud'|'attr', key }, place: { … }, cast: { from: 'attr', key } }
+//   hud: 응답 본문(태그 밖)에서 표시 기호(예: 📅 🕒) 뒤의 글을 ｜ | 또는 줄 끝까지. 기호 여러 개면 이어 붙인다.
+//   attr: 기록장 태그(tag)의 그 칸. 칸이 없으면 앞 값을 잇고, 일부러 비운 칸은 비운다.
+//   cast: 기록장 칸을 | 로 나누고 각 항목의 ; 앞 첫 칸을 이름으로.
+const READ_FROM = ['hud', 'attr'];
+function normSource(v, allow = READ_FROM) {
+  if (!v || typeof v !== 'object' || !allow.includes(v.from)) return null;
+  const key = String(v.key || '').trim().slice(0, 80);
+  if (!key) return null;
+  if (v.from === 'attr' && !/^[A-Za-z_][\w-]*$/.test(key)) return null;
+  return { from: v.from, key };
+}
+export function normRead(v) {
+  if (!v || typeof v !== 'object') return null;
+  const out = {
+    tag: TAG_NAME_RE.test(String(v.tag || '')) ? String(v.tag) : '',
+    time: normSource(v.time),
+    place: normSource(v.place),
+    cast: normSource(v.cast, ['attr']),
+  };
+  if (!out.time && !out.place && !out.cast) return null;
+  if (!out.tag && [out.time, out.place, out.cast].some((x) => x?.from === 'attr')) return null;
+  return out;
+}
+
+const hudMarks = (key) => key.split(/\s+/).filter(Boolean);
+export function hudValue(text, key) {
+  const body = String(text || '')
+    .replace(/<([A-Za-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/g, '')
+    .replace(/<[^>]*>/g, '');
+  const parts = [];
+  for (const mark of hudMarks(key)) {
+    const at = body.indexOf(mark);
+    if (at < 0) continue;
+    const rest = body.slice(at + mark.length);
+    const v = rest.split(/[｜|\r\n]/)[0].replace(/\s+/g, ' ').trim();
+    if (v) parts.push(v);
+  }
+  return parts.length ? parts.join(' ') : undefined;
+}
+
+export const castNames = (v) => String(v || '').split('|').map((x) => x.split(';')[0].replace(/\s+/g, ' ').trim()).filter((x) => x && x.length <= 40);
+
+// 응답 하나에서 읽은 값. 못 찾은 값은 undefined(앞 값을 잇는다), 일부러 비운 칸은 ''.
+export function readTurn(content, read) {
+  const out = {};
+  if (!read) return out;
+  let attrs = null;
+  if (read.tag) {
+    const found = findTags(content, read.tag).filter((t) => !t.unclosed);
+    if (found.length) attrs = parseTag(found[found.length - 1].fullMatch, read.tag) || null;
+  }
+  for (const k of ['time', 'place', 'cast']) {
+    const src = read[k];
+    if (!src) continue;
+    const v = src.from === 'hud' ? hudValue(content, src.key) : attrs && Object.prototype.hasOwnProperty.call(attrs, src.key) ? String(attrs[src.key]) : undefined;
+    if (v === undefined) continue;
+    out[k] = k === 'cast' ? castNames(v) : v.trim().slice(0, 200);
+  }
+  return out;
+}
+
+// 대화(시간순, { id, role, content })를 처음부터 접어 지금 상태를 낸다.
+export function foldState(messages, read) {
+  const st = { time: '', place: '', cast: [], met: [], src: { time: '', place: '', cast: '' }, turns: 0 };
+  if (!read) return st;
+  const seen = new Set();
+  for (const m of messages || []) {
+    if (!m || m.role !== 'assistant') continue;
+    const r = readTurn(typeof m.content === 'string' ? m.content : '', read);
+    if (!Object.keys(r).length) continue;
+    st.turns++;
+    if (r.time !== undefined) { st.time = r.time; st.src.time = m.id || ''; }
+    if (r.place !== undefined) { st.place = r.place; st.src.place = m.id || ''; }
+    if (r.cast !== undefined) {
+      st.cast = r.cast; st.src.cast = m.id || '';
+      for (const n of r.cast) if (!seen.has(n)) { seen.add(n); st.met.push(n); }
+    }
+  }
+  return st;
+}
+
+// 채팅 메타데이터 dramaturg: 다른 확장(폰 확장 등)이 읽는다.
+//   { v: 1, read, cast: [{ id, name, aliases }], state: { time, place, met, src } }
+export function stateMeta(read, st, prevCast = []) {
+  const names = [...new Set([...(prevCast || []).map((c) => c?.name).filter(Boolean), ...st.met])].slice(0, 60);
+  return {
+    v: 1,
+    read,
+    cast: names.map((name) => ({ id: `d:${name}`, name, aliases: [] })),
+    state: { time: st.time, place: st.place, met: st.met.slice(0, 60), src: st.src },
+  };
+}
+
 
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
 const CSS = `
@@ -662,7 +758,7 @@ export function setup(ctx) {
     const on = new Set(chosen);
     const saveSets = async (order, msg) => {
       const r = await call('setChat', { sets: order });
-      if (done(r, msg)) data.chatSets = r.chatSets;
+      if (done(r, msg)) { data.chatSets = r.chatSets; if ('chatState' in r) data.chatState = r.chatState; }
       render();
     };
     sec.append(el('div', { class: 'dmt-label', text: '이 채팅에서 쓰는 묶음' }),
@@ -688,6 +784,16 @@ export function setup(ctx) {
         const s = byId.get(pick.value);
         if (s) saveSets([...chosen, s.id], `「${s.name}」을 이 채팅에 넣었습니다.`);
       }, { primary: true })]));
+    }
+    // 지금 상태(상태 읽기가 있는 묶음을 쓸 때)
+    const cs = data.chatState;
+    if (cs?.read) {
+      const st = cs.state || {};
+      const bits = [st.time && `🕒 ${st.time}`, st.place && `📍 ${st.place}`, st.met?.length && `만난 인물 ${st.met.join(', ')}`].filter(Boolean);
+      sec.append(el('div', { class: 'dmt-row' }, [
+        el('span', { class: 'dmt-muted dmt-grow', text: `지금 상태: ${bits.join(' · ') || '아직 읽은 값이 없습니다(응답이 오면 채워집니다).'}` }),
+        btn('다시 읽기', async () => { const r = await call('refreshState'); if (done(r, '상태를 다시 읽었습니다.')) data.chatState = r.chatState; render(); }),
+      ]));
     }
     // 켠 묶음끼리 같은 태그가 있으면 알림(앞 묶음 것을 씀)
     const seen = new Map(); const dup = [];
@@ -734,7 +840,7 @@ export function setup(ctx) {
         el('span', { class: 'dmt-muted dmt-grow', text: `${s.components.map((k) => k.tag).join(' · ') || '컴포넌트 없음'} / 지침 ${s.guides.length}` }),
         btn('열기', async () => {
           if (setDraft && !(await leaveSetDraft())) return;
-          setDraft = clone({ id: s.id, name: s.name, header: s.header, components: s.components.map((k) => ({ id: k.id, tag: k.tag, kind: k.kind, source: k.source, code: k.source === 'link' ? '' : k.code, jsxId: k.jsxId || '', formatLine: k.rawFormat || '', examples: k.rawExamples || '', enabled: k.enabled })), guides: s.guides });
+          setDraft = clone({ id: s.id, name: s.name, header: s.header, components: s.components.map((k) => ({ id: k.id, tag: k.tag, kind: k.kind, source: k.source, code: k.source === 'link' ? '' : k.code, jsxId: k.jsxId || '', formatLine: k.rawFormat || '', examples: k.rawExamples || '', enabled: k.enabled })), guides: s.guides, read: s.read || null });
           setOrig = JSON.stringify(setDraft); openItem = ''; previewSetId = ''; render();
         }),
         btn(previewSetId === s.id ? '미리 보기 닫기' : '미리 보기', () => { cmpPreviewOff?.(); cmpPreviewOff = null; previewSetId = previewSetId === s.id ? '' : s.id; render(); }),
@@ -789,6 +895,8 @@ export function setup(ctx) {
         Object.assign(data, { sets: r.sets, jsxList: r.jsxList });
         setDraft = null; cmpPreviewOff?.(); cmpPreviewOff = null;
         await refreshComponents();
+        // 이 채팅에서 쓰는 묶음이면 상태를 다시 읽는다(상태 읽기 설정이 바뀌었을 수 있음).
+        if ((data.chatSets || []).includes(r.set?.id)) { const st = await call('refreshState'); if (st.ok) data.chatState = st.chatState; }
       }
       render();
     }, { primary: true });
@@ -889,6 +997,33 @@ export function setup(ctx) {
       copySel,
     ]));
 
+    // 상태 읽기: 시간·장소·인물을 어디서 읽을지. 다른 확장(폰 확장 등)이 채팅 메타데이터로 읽는다.
+    {
+      const ledgers = d.components.filter((k) => k.kind !== 'card').map((k) => compView(k).tag).filter((t) => TAG_NAME_RE.test(t));
+      const r = d.read || {};
+      const sb = el('div', { style: 'margin-top:12px;padding-top:8px;border-top:1px solid rgba(127,127,127,.25)' }, [el('div', { class: 'dmt-label', text: '상태 읽기 (선택)' }),
+        el('div', { class: 'dmt-muted', text: '응답에서 지금 시간·장소·만난 인물을 읽어 채팅에 적어 둡니다. 다른 확장(폰 확장 등)이 이 값으로 시계와 인물을 맞출 수 있습니다. 프롬프트에는 들어가지 않습니다.' })]);
+      const update = (patch) => { d.read = { ...(d.read || {}), ...patch }; dirty(); };
+      const tagSel = el('select', { onchange: (e) => update({ tag: e.target.value }) },
+        [el('option', { value: '', text: '(기록장 고르기)' }), ...ledgers.map((t) => el('option', { value: t, text: t }))]);
+      tagSel.value = ledgers.includes(r.tag) ? r.tag : '';
+      sb.append(el('div', { class: 'dmt-row' }, [el('span', { class: 'dmt-muted', text: '칸을 읽을 기록장' }), tagSel]));
+      const row = (key, label, kinds, ph) => {
+        const cur = r[key] || { from: '', key: '' };
+        const input = el('input', { type: 'text', value: cur.key || '', placeholder: ph[cur.from] || '', style: 'flex:1;min-width:120px', oninput: (e) => update({ [key]: { from: sel.value, key: e.target.value } }) });
+        const sel = el('select', { onchange: (e) => { input.placeholder = ph[e.target.value] || ''; input.disabled = !e.target.value; update({ [key]: e.target.value ? { from: e.target.value, key: input.value } : null }); } },
+          [el('option', { value: '', text: '안 읽음' }), ...kinds.map(([v, t]) => el('option', { value: v, text: t }))]);
+        sel.value = cur.from || '';
+        input.disabled = !sel.value;
+        sb.append(el('div', { class: 'dmt-row' }, [el('span', { style: 'width:64px', text: label }), sel, input]));
+      };
+      const both = [['hud', '본문 HUD 표시'], ['attr', '기록장 칸']];
+      row('time', '시간', both, { hud: '표시 기호, 여러 개면 띄어서 (예: 📅 🕒)', attr: '칸 이름 (예: now)' });
+      row('place', '장소', both, { hud: '표시 기호 (예: 📍)', attr: '칸 이름 (예: place)' });
+      row('cast', '인물', [['attr', '기록장 칸']], { attr: '칸 이름 (예: relations) · | 로 나눈 항목의 ; 앞 첫 칸이 이름' });
+      sb.append(el('div', { class: 'dmt-muted', text: 'HUD는 응답 본문(태그 밖)에서 기호 뒤의 글을 ｜ 또는 줄 끝까지 읽습니다. 못 찾은 값은 앞 응답 것을 잇고, 기록장 칸을 일부러 비우면 비웁니다.' }));
+      box.append(sb);
+    }
     const setPv = previewBox(() => d.components.filter((k) => k.enabled !== false).map((k) => compView(k)), '「묶음 미리 보기」는 사용 중인 컴포넌트를 모두 예시 호출로 그립니다(저장 전 내용 기준).');
     box.append(el('div', { class: 'dmt-row' }, [btn('묶음 미리 보기', setPv.run)]), setPv.box);
     box.append(el('div', { class: 'dmt-row' }, [saveBtn, btn('닫기', async () => {

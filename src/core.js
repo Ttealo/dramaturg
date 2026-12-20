@@ -374,3 +374,99 @@ export function lastAssistantText(messages) {
   }
   return null;
 }
+
+// ── 3단계: 상태 읽기 ─────────────────────────────────────────────────────────
+// 묶음마다 어디서 시간·장소·인물을 읽을지 정한다.
+//   read = { tag, time: { from: 'hud'|'attr', key }, place: { … }, cast: { from: 'attr', key } }
+//   hud: 응답 본문(태그 밖)에서 표시 기호(예: 📅 🕒) 뒤의 글을 ｜ | 또는 줄 끝까지. 기호 여러 개면 이어 붙인다.
+//   attr: 기록장 태그(tag)의 그 칸. 칸이 없으면 앞 값을 잇고, 일부러 비운 칸은 비운다.
+//   cast: 기록장 칸을 | 로 나누고 각 항목의 ; 앞 첫 칸을 이름으로.
+const READ_FROM = ['hud', 'attr'];
+function normSource(v, allow = READ_FROM) {
+  if (!v || typeof v !== 'object' || !allow.includes(v.from)) return null;
+  const key = String(v.key || '').trim().slice(0, 80);
+  if (!key) return null;
+  if (v.from === 'attr' && !/^[A-Za-z_][\w-]*$/.test(key)) return null;
+  return { from: v.from, key };
+}
+export function normRead(v) {
+  if (!v || typeof v !== 'object') return null;
+  const out = {
+    tag: TAG_NAME_RE.test(String(v.tag || '')) ? String(v.tag) : '',
+    time: normSource(v.time),
+    place: normSource(v.place),
+    cast: normSource(v.cast, ['attr']),
+  };
+  if (!out.time && !out.place && !out.cast) return null;
+  if (!out.tag && [out.time, out.place, out.cast].some((x) => x?.from === 'attr')) return null;
+  return out;
+}
+
+const hudMarks = (key) => key.split(/\s+/).filter(Boolean);
+export function hudValue(text, key) {
+  const body = String(text || '')
+    .replace(/<([A-Za-z][\w-]*)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/g, '')
+    .replace(/<[^>]*>/g, '');
+  const parts = [];
+  for (const mark of hudMarks(key)) {
+    const at = body.indexOf(mark);
+    if (at < 0) continue;
+    const rest = body.slice(at + mark.length);
+    const v = rest.split(/[｜|\r\n]/)[0].replace(/\s+/g, ' ').trim();
+    if (v) parts.push(v);
+  }
+  return parts.length ? parts.join(' ') : undefined;
+}
+
+export const castNames = (v) => String(v || '').split('|').map((x) => x.split(';')[0].replace(/\s+/g, ' ').trim()).filter((x) => x && x.length <= 40);
+
+// 응답 하나에서 읽은 값. 못 찾은 값은 undefined(앞 값을 잇는다), 일부러 비운 칸은 ''.
+export function readTurn(content, read) {
+  const out = {};
+  if (!read) return out;
+  let attrs = null;
+  if (read.tag) {
+    const found = findTags(content, read.tag).filter((t) => !t.unclosed);
+    if (found.length) attrs = parseTag(found[found.length - 1].fullMatch, read.tag) || null;
+  }
+  for (const k of ['time', 'place', 'cast']) {
+    const src = read[k];
+    if (!src) continue;
+    const v = src.from === 'hud' ? hudValue(content, src.key) : attrs && Object.prototype.hasOwnProperty.call(attrs, src.key) ? String(attrs[src.key]) : undefined;
+    if (v === undefined) continue;
+    out[k] = k === 'cast' ? castNames(v) : v.trim().slice(0, 200);
+  }
+  return out;
+}
+
+// 대화(시간순, { id, role, content })를 처음부터 접어 지금 상태를 낸다.
+export function foldState(messages, read) {
+  const st = { time: '', place: '', cast: [], met: [], src: { time: '', place: '', cast: '' }, turns: 0 };
+  if (!read) return st;
+  const seen = new Set();
+  for (const m of messages || []) {
+    if (!m || m.role !== 'assistant') continue;
+    const r = readTurn(typeof m.content === 'string' ? m.content : '', read);
+    if (!Object.keys(r).length) continue;
+    st.turns++;
+    if (r.time !== undefined) { st.time = r.time; st.src.time = m.id || ''; }
+    if (r.place !== undefined) { st.place = r.place; st.src.place = m.id || ''; }
+    if (r.cast !== undefined) {
+      st.cast = r.cast; st.src.cast = m.id || '';
+      for (const n of r.cast) if (!seen.has(n)) { seen.add(n); st.met.push(n); }
+    }
+  }
+  return st;
+}
+
+// 채팅 메타데이터 dramaturg: 다른 확장(폰 확장 등)이 읽는다.
+//   { v: 1, read, cast: [{ id, name, aliases }], state: { time, place, met, src } }
+export function stateMeta(read, st, prevCast = []) {
+  const names = [...new Set([...(prevCast || []).map((c) => c?.name).filter(Boolean), ...st.met])].slice(0, 60);
+  return {
+    v: 1,
+    read,
+    cast: names.map((name) => ({ id: `d:${name}`, name, aliases: [] })),
+    state: { time: st.time, place: st.place, met: st.met.slice(0, 60), src: st.src },
+  };
+}
