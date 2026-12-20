@@ -107,3 +107,52 @@ test('칩 회차: 몇 번째로 굴린 주사위인지, 다시 굴린 흔적', (
   // 번호 없는 예전 기록은 순서로
   assert.equal(chipModel({ roll: '1,1', tier: '보통' }, [{ d1: 6, d2: 5 }, { d1: 1, d2: 1 }]).round, 2);
 });
+
+import { propsFromCode, formatLine, componentPrompt, trimLedgers, usesBody } from '../src/core.js';
+
+test('형식 줄: props 기본값에서 칸 이름·기본값을 읽음', () => {
+  const a = propsFromCode('function StatusPanel(props = {}) {\n const {\n uName = "",\n uState = "양호", // 상태\n purity = 0,\n ...rest } = props; }');
+  assert.deepEqual(a, [{ name: 'uName', def: '' }, { name: 'uState', def: '양호' }, { name: 'purity', def: '0' }]);
+  const b = propsFromCode("function Card({ title = 'a,b', body }) { return null }");
+  assert.deepEqual(b, [{ name: 'title', def: 'a,b' }, { name: 'body', def: '' }]);
+  assert.equal(formatLine('StatusPanel', a), '<StatusPanel uName="" uState="양호" purity="0"></StatusPanel>');
+  assert.equal(formatLine('X', [{ name: 'a', def: '1>2' }]), '<X a="1→2"></X>');
+});
+
+test('묶음 안내: 기록장·카드 구분, 머리말 끄기, 지침 포함', () => {
+  const t = componentPrompt([
+    { name: '세계 A', header: true, components: [
+      { tag: 'Ledger', kind: 'ledger', formatLine: '<Ledger a=""></Ledger>' },
+      { tag: 'Card', kind: 'card', formatLine: '<Card name=""></Card>' }], guides: ['a: who'] },
+    { name: '세계 B', header: false, components: [{ tag: 'Plain', kind: 'card', formatLine: '<Plain></Plain>' }], guides: [] },
+  ]);
+  assert.match(t, /^# Output components/);
+  assert.match(t, /### Ledger \(ledger: exactly one at the very end/);
+  assert.match(t, /### Card \(card: only when/);
+  assert.match(t, /a: who/);
+  assert.match(t, /## 세계 B\n\n<Plain><\/Plain>/);
+  assert.equal(componentPrompt([]), '');
+  assert.equal(componentPrompt([{ name: 'x', components: [], guides: [] }]), '');
+});
+
+test('기록장은 최근 n개 응답 것만 프롬프트에 남김', () => {
+  const led = (i) => ({ role: 'assistant', __isChatHistory: true, content: `본문${i}\n<StatusPanel uName="${i}"></StatusPanel>` });
+  const msgs = [];
+  for (let i = 1; i <= 7; i++) { msgs.push({ role: 'user', __isChatHistory: true, content: `u${i}` }); msgs.push(led(i)); }
+  msgs.push({ role: 'system', content: '<StatusPanel uName="형식"></StatusPanel>' });
+  const out = trimLedgers(msgs, ['StatusPanel'], 5);
+  const kept = out.filter((m) => m.role === 'assistant' && m.content.includes('<StatusPanel')).length;
+  assert.equal(kept, 5);
+  assert.equal(out[1].content, '본문1');
+  assert.equal(out[3].content, '본문2');
+  assert.match(out[5].content, /uName="3"/);
+  assert.match(out[out.length - 1].content, /형식/, '대화 기록이 아닌 글은 그대로');
+  assert.equal(trimLedgers(msgs, ['StatusPanel'], 0).filter((m) => m.role === 'assistant' && m.content.includes('<StatusPanel')).length, 0);
+});
+
+test('본문(children)은 속성이 아니라 태그 사이 자리로', () => {
+  const code = 'function Feed(props = {}) { const { kind = "a", title = "", children } = props; return children }';
+  const p = propsFromCode(code);
+  assert.deepEqual(p.map((x) => x.name), ['kind', 'title']);
+  assert.equal(formatLine('Feed', p, usesBody(code)), '<Feed kind="a" title="">본문</Feed>');
+});

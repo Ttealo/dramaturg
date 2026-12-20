@@ -45,7 +45,7 @@ test('꺼진 채팅은 그대로', async () => {
 test('켜진 채팅: 주사위·판정식 주입, 스와이프는 같은 주사위, 입력이 바뀌면 새 주사위', async () => {
   const api = fakeApi();
   const s = createService(api);
-  await s.run({ type: 'setEnabled', chatId: 'c1', enabled: true }, 'me');
+  await s.run({ type: 'setChat', chatId: 'c1', judgment: true }, 'me');
   const r1 = await s.intercept(hist('서재로 간다'), ctx('normal'));
   assert.equal(r1.breakdown[0].name, '드라마투르그 · 판정');
   assert.match(r1.messages[1].content, /# Judgment \(dramaturg\)/);
@@ -63,7 +63,7 @@ test('켜진 채팅: 주사위·판정식 주입, 스와이프는 같은 주사�
 test('미리보기(dry run)는 주사위를 저장하지 않음', async () => {
   const api = fakeApi();
   const s = createService(api);
-  await s.run({ type: 'setEnabled', chatId: 'c1', enabled: true }, 'me');
+  await s.run({ type: 'setChat', chatId: 'c1', judgment: true }, 'me');
   await s.intercept(hist('간다'), ctx('normal', { isDryRun: true }));
   assert.equal(api.files.has('dice/c1.json'), false);
 });
@@ -74,7 +74,7 @@ test('블록 제외: 매크로 블록은 매크로 단계에서, 일반 블록�
   await s.run({ type: 'setExclude', presetId: 'p1', blockIds: ['b1', 'b2'] }, 'me');
   const mctx = (id, chat = 'c1') => ({ phase: 'prompt', userId: 'me', template: 'x', env: { promptBlock: { id }, chat: { id: chat } } });
   assert.equal(await s.macro(mctx('b1')), undefined, '꺼진 채팅에서는 안 뺌');
-  await s.run({ type: 'setEnabled', chatId: 'c1', enabled: true }, 'me');
+  await s.run({ type: 'setChat', chatId: 'c1', judgment: true }, 'me');
   assert.deepEqual(await s.macro(mctx('b1')), { text: '', volatile: true });
   assert.equal(await s.macro(mctx('b3')), undefined);
   assert.equal(await s.macro({ ...mctx('b1'), phase: 'display' }), undefined);
@@ -85,7 +85,7 @@ test('블록 제외: 매크로 블록은 매크로 단계에서, 일반 블록�
 test('설정 불러오기와 칩용 주사위·다시 굴리기', async () => {
   const api = fakeApi();
   const s = createService(api);
-  await s.run({ type: 'setEnabled', chatId: 'c1', enabled: true }, 'me');
+  await s.run({ type: 'setChat', chatId: 'c1', judgment: true }, 'me');
   const load = await s.run({ type: 'load', chatId: 'c1' }, 'me');
   assert.equal(load.preset.name, '테스트 프리셋');
   assert.equal(load.blocks.length, 3);
@@ -103,7 +103,7 @@ test('설정 불러오기와 칩용 주사위·다시 굴리기', async () => {
 test('회차 번호는 굴릴 때마다 늘고, 기본과 같은 판정식은 기본으로 저장', async () => {
   const api = fakeApi();
   const s = createService(api);
-  await s.run({ type: 'setEnabled', chatId: 'c1', enabled: true }, 'me');
+  await s.run({ type: 'setChat', chatId: 'c1', judgment: true }, 'me');
   await s.intercept(hist('간다'), ctx('normal'));
   await s.run({ type: 'reroll', chatId: 'c1', messageId: 'a1' }, 'me');
   const rr = await s.run({ type: 'reroll', chatId: 'c1', messageId: 'a1' }, 'me');
@@ -111,4 +111,98 @@ test('회차 번호는 굴릴 때마다 늘고, 기본과 같은 판정식은 �
   const { DEFAULT_JUDGMENT } = await import('../src/core.js');
   assert.equal((await s.run({ type: 'setJudgment', judgment: DEFAULT_JUDGMENT.replace(/\n/g, '\r\n') + '\n' }, 'me')).judgment, null);
   assert.equal((await s.run({ type: 'setJudgment', judgment: 'custom' }, 'me')).judgment, 'custom');
+});
+
+test('0.1의 켜기 기록은 판정 사용으로 읽힘', async () => {
+  const api = fakeApi();
+  api.files.set('chats/c1.json', JSON.stringify({ enabled: true }));
+  const s = createService(api);
+  const load = await s.run({ type: 'load', chatId: 'c1' }, 'me');
+  assert.equal(load.chatJudgment, true);
+  assert.deepEqual(load.chatSets, []);
+});
+
+const LEDGER = 'function Ledger(props = {}) { const { uName = "", uState = "양호" } = props; return null }';
+const FEED = 'function Feed(props = {}) { const { kind = "sns", title = "", children } = props; return children }';
+
+test('묶음: 저장·채팅에 여러 개·판정 끄고 형식만·기록장 자르기', async () => {
+  const api = fakeApi();
+  const s = createService(api);
+  await assert.rejects(s.run({ type: 'saveSet', set: { name: '', components: [] } }, 'me'), /이름/);
+  await assert.rejects(s.run({ type: 'saveSet', set: { name: 'x', components: [{ tag: '한글' }] } }, 'me'), /영문/);
+  await assert.rejects(s.run({ type: 'saveSet', set: { name: 'x', components: [{ tag: 'A', code: '' }, { tag: 'a', code: '' }] } }, 'me'), /두 번/);
+  // 보관함 JSX와 연결
+  const { jsx } = await s.run({ type: 'saveJsx', jsx: { tag: 'Feed', code: FEED } }, 'me');
+  const r1 = await s.run({ type: 'saveSet', set: {
+    name: '세계 A',
+    components: [{ tag: 'Ledger', kind: 'ledger', code: LEDGER }, { source: 'link', jsxId: jsx.id, kind: 'card' }],
+    guides: [{ name: '기록장 지침', text: 'uState: 2 words', enabled: true }, { name: '꺼둔 지침', text: 'OFF TEXT', enabled: false }],
+  } }, 'me');
+  const setA = r1.set;
+  assert.equal(setA.components[0].formatLine, '<Ledger uName="" uState="양호"></Ledger>');
+  assert.equal(setA.components[1].tag, 'Feed');
+  assert.equal(setA.components[1].formatLine, '<Feed kind="sns" title="">본문</Feed>');
+  assert.deepEqual(r1.jsxList[0].usedBy, ['세계 A']);
+  await assert.rejects(s.run({ type: 'deleteJsx', id: jsx.id }, 'me'), /세계 A/);
+  const setB = (await s.run({ type: 'saveSet', set: { name: '세계 B', header: false, components: [], guides: [{ name: 'B 지침', text: 'B RULES' }] } }, 'me')).set;
+  await assert.rejects(s.run({ type: 'saveSet', set: { name: '세계 A' } }, 'me'), /이미/);
+
+  // 판정 끔 + 묶음 둘
+  await s.run({ type: 'setChat', chatId: 'c1', judgment: false, sets: [setA.id, setB.id, 'nope'] }, 'me');
+  await s.run({ type: 'setLedgerKeep', keep: 1 }, 'me');
+  const many = [
+    { role: 'assistant', content: 'a<Ledger uName="1"></Ledger>', __isChatHistory: true, sourceMessageId: 'x1' },
+    { role: 'assistant', content: 'b<Ledger uName="2"></Ledger><Feed kind="sns">글</Feed>', __isChatHistory: true, sourceMessageId: 'x2' },
+    ...hist('간다'),
+  ];
+  let r = await s.intercept(many, ctx('normal'));
+  assert.deepEqual(r.breakdown.map((b) => b.name), ['드라마투르그 · 형식'], '판정이 꺼지면 주사위 없음');
+  assert.ok(!r.messages.some((m) => m.content.includes('<dice')));
+  assert.ok(r.messages.some((m) => m.content.includes('Never mention rolls')), '판정을 끄면 블록 제외도 안 함');
+  const fmt = r.messages[r.breakdown[0].messageIndex].content;
+  assert.match(fmt, /## 세계 A[\s\S]*### Ledger \(ledger[\s\S]*<Ledger uName="" uState="양호"><\/Ledger>[\s\S]*### Feed \(card[\s\S]*uState: 2 words/);
+  assert.doesNotMatch(fmt, /OFF TEXT/);
+  assert.doesNotMatch(fmt, /function Ledger/, 'JSX 코드는 프롬프트에 안 들어감');
+  assert.match(fmt, /## 세계 B\n\nB RULES/);
+  assert.equal(r.messages.find((m) => m.sourceMessageId === 'x1').content, 'a');
+  assert.match(r.messages.find((m) => m.sourceMessageId === 'x2').content, /uName="2"[\s\S]*<Feed/);
+
+  // 보관함 JSX를 고치면 연결된 묶음의 형식 줄이 따라감
+  await s.run({ type: 'saveJsx', jsx: { id: jsx.id, tag: 'Feed', code: FEED.replace('title = ""', 'title = "", place = ""') } }, 'me');
+  r = await s.intercept(hist('간다'), ctx('normal'));
+  assert.match(r.messages[r.breakdown[0].messageIndex].content, /<Feed kind="sns" title="" place="">본문<\/Feed>/);
+
+  // 판정도 켜면 둘 다
+  await s.run({ type: 'setChat', chatId: 'c1', judgment: true }, 'me');
+  r = await s.intercept(hist('간다'), ctx('normal'));
+  assert.deepEqual(r.breakdown.map((b) => b.name), ['드라마투르그 · 판정', '드라마투르그 · 형식']);
+
+  // 내보내기 → 가져오기: 같은 JSX는 다시 만들지 않음
+  const { file } = await s.run({ type: 'exportSet', id: setA.id }, 'me');
+  assert.equal(file.jsx.length, 1);
+  const imp = await s.run({ type: 'importSet', file: JSON.parse(JSON.stringify(file)) }, 'me');
+  assert.equal(imp.set.name, '세계 A (가져옴)');
+  assert.equal(imp.jsxList.length, 1);
+  assert.notEqual(imp.set.id, setA.id);
+
+  // 지우면 채팅에서도 빠짐
+  await s.run({ type: 'deleteSet', id: setB.id }, 'me');
+  const load = await s.run({ type: 'load', chatId: 'c1' }, 'me');
+  assert.deepEqual(load.chatSets, [setA.id]);
+  assert.equal(load.sets.length, 2);
+});
+
+test('첨부 파일', async () => {
+  const api = fakeApi();
+  const bin = new Map();
+  api.userStorage.writeBinary = async (p, b) => { bin.set(p, b); };
+  api.userStorage.readBinary = async (p) => bin.get(p);
+  const s = createService(api);
+  const b64 = Buffer.from('{"a":1}').toString('base64');
+  await s.run({ type: 'fileUpload', name: 'table.json', mime: 'application/json', b64 }, 'me');
+  const got = await s.run({ type: 'fileGet', name: 'table.json' }, 'me');
+  assert.equal(Buffer.from(got.b64, 'base64').toString(), '{"a":1}');
+  await assert.rejects(s.run({ type: 'fileUpload', name: '../x', b64 }, 'me'), /쓸 수 없는/);
+  await s.run({ type: 'fileDelete', name: 'table.json' }, 'me');
+  assert.equal((await s.run({ type: 'components' }, 'me')).files.length, 0);
 });

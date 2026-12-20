@@ -198,3 +198,106 @@ export function lastUserTurn(messages) {
   }
   return null;
 }
+
+// ── 2단계: 컴포넌트 ─────────────────────────────────────────────────────────
+
+export const TAG_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+
+// 붙여 넣은 코드의 props 기본값에서 칸 이름·기본값을 읽는다.
+// 찾는 꼴: `const { a = "", b = "x" } = props` 또는 `function Tag({ a = "", b })`
+export function propsFromCode(code) {
+  const src = String(code || '');
+  let body = null;
+  const m1 = /const\s*\{([\s\S]*?)\}\s*=\s*props\b/.exec(src);
+  if (m1) body = m1[1];
+  if (!body) {
+    const m2 = /function\s+[A-Za-z_$][\w$]*\s*\(\s*\{([\s\S]*?)\}\s*(?:=\s*\{\s*\})?\s*\)/.exec(src);
+    if (m2) body = m2[1];
+  }
+  if (!body) return [];
+  const out = [];
+  for (const raw of splitTop(body)) {
+    const part = raw.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '').trim();
+    if (!part || part.startsWith('...') || /^children\b/.test(part)) continue;
+    const m = /^([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_$][\w$]*)?\s*(?:=\s*([\s\S]+))?$/.exec(part);
+    if (!m) continue;
+    let def = '';
+    const v = (m[2] || '').trim();
+    const q = /^(["'`])([\s\S]*)\1$/.exec(v);
+    if (q) def = q[2];
+    else if (/^-?\d+(\.\d+)?$/.test(v)) def = v;
+    out.push({ name: m[1], def });
+  }
+  return out;
+}
+
+function splitTop(s) {
+  const parts = [];
+  let depth = 0, quote = '', cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) { cur += c; if (c === '\\') { cur += s[++i] || ''; continue; } if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'" || c === '`') { quote = c; cur += c; continue; }
+    if ('([{'.includes(c)) depth++;
+    if (')]}'.includes(c)) depth--;
+    if (c === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
+}
+
+const attrEscape = (v) => String(v).replace(/"/g, '&quot;').replace(/>/g, '→');
+
+// 코드가 태그 안쪽 글(props.children)을 쓰는지
+export const usesBody = (code) => /\bchildren\b/.test(String(code || ''));
+
+// 빈 값 형식 줄(쌍태그). 기본값이 있으면 그 값을 보여 준다. 본문을 쓰는 컴포넌트는 태그 사이에 자리 표시.
+export function formatLine(tag, props, body = false) {
+  const attrs = (props || []).map((p) => ` ${p.name}="${attrEscape(p.def || '')}"`).join('');
+  return `<${tag}${attrs}>${body ? '본문' : ''}</${tag}>`;
+}
+
+// 프롬프트에 넣을 묶음 안내. 들어가는 것은 형식 줄과 지침뿐(JSX 코드는 화면에서만 쓴다).
+// sets: [{ name, header, components: [{ tag, kind: 'ledger'|'card', formatLine }], guides: [text] }]
+// header가 켜져 있으면 컴포넌트마다 「기록장: 응답 끝에 하나 / 카드: 장면이 부를 때만」 안내를 붙인다.
+export const TAG_RULE = 'Tags are rendered by the app: always a pair tag <X ...></X> (never self-closing), English tag and attribute names, values in Korean, never ">" or a double quote inside a value (use →), never inside a code block. Keep attribute names and order.';
+export function componentPrompt(sets) {
+  const parts = [];
+  for (const set of sets || []) {
+    const comps = (set?.components || []).filter((c) => c && TAG_NAME_RE.test(c.tag));
+    const guides = (set?.guides || []).map((g) => String(g || '').trim()).filter(Boolean);
+    if (!comps.length && !guides.length) continue;
+    const sec = [`## ${String(set.name || '').trim() || 'Components'}`];
+    for (const c of comps) {
+      const line = c.formatLine || formatLine(c.tag, []);
+      if (set.header === false) sec.push(line);
+      else sec.push(c.kind === 'card'
+        ? `### ${c.tag} (card: only when the scene calls for it, anywhere in the response)\n${line}`
+        : `### ${c.tag} (ledger: exactly one at the very end of every response; carry over the previous one and update only what this response established)\n${line}`);
+    }
+    sec.push(...guides);
+    parts.push(sec.join('\n\n'));
+  }
+  if (!parts.length) return '';
+  return ['# Output components (dramaturg)', TAG_RULE, ...parts].join('\n\n');
+}
+
+// 대화 기록 속 기록장 태그는 최근 keep개 응답 것만 남긴다(프롬프트에서만. 저장된 메시지는 그대로).
+export function trimLedgers(messages, tags, keep = 5) {
+  const names = (tags || []).filter((t) => TAG_NAME_RE.test(t));
+  if (!names.length || keep < 0) return messages;
+  const re = new RegExp(`<(${names.join('|')})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, 'gi');
+  const has = (m) => m?.__isChatHistory === true && m.role === 'assistant' && typeof m.content === 'string' && (re.lastIndex = 0, re.test(m.content));
+  let seen = 0;
+  const out = messages.slice();
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (!has(out[i])) continue;
+    seen++;
+    if (seen <= keep) continue;
+    re.lastIndex = 0;
+    const content = out[i].content.replace(re, '').replace(/\n{3,}/g, '\n\n').trim();
+    out[i] = { ...out[i], content };
+  }
+  return out;
+}

@@ -199,15 +199,130 @@ export function lastUserTurn(messages) {
   return null;
 }
 
+// ── 2단계: 컴포넌트 ─────────────────────────────────────────────────────────
+
+export const TAG_NAME_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+
+// 붙여 넣은 코드의 props 기본값에서 칸 이름·기본값을 읽는다.
+// 찾는 꼴: `const { a = "", b = "x" } = props` 또는 `function Tag({ a = "", b })`
+export function propsFromCode(code) {
+  const src = String(code || '');
+  let body = null;
+  const m1 = /const\s*\{([\s\S]*?)\}\s*=\s*props\b/.exec(src);
+  if (m1) body = m1[1];
+  if (!body) {
+    const m2 = /function\s+[A-Za-z_$][\w$]*\s*\(\s*\{([\s\S]*?)\}\s*(?:=\s*\{\s*\})?\s*\)/.exec(src);
+    if (m2) body = m2[1];
+  }
+  if (!body) return [];
+  const out = [];
+  for (const raw of splitTop(body)) {
+    const part = raw.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '').trim();
+    if (!part || part.startsWith('...') || /^children\b/.test(part)) continue;
+    const m = /^([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_$][\w$]*)?\s*(?:=\s*([\s\S]+))?$/.exec(part);
+    if (!m) continue;
+    let def = '';
+    const v = (m[2] || '').trim();
+    const q = /^(["'`])([\s\S]*)\1$/.exec(v);
+    if (q) def = q[2];
+    else if (/^-?\d+(\.\d+)?$/.test(v)) def = v;
+    out.push({ name: m[1], def });
+  }
+  return out;
+}
+
+function splitTop(s) {
+  const parts = [];
+  let depth = 0, quote = '', cur = '';
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) { cur += c; if (c === '\\') { cur += s[++i] || ''; continue; } if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'" || c === '`') { quote = c; cur += c; continue; }
+    if ('([{'.includes(c)) depth++;
+    if (')]}'.includes(c)) depth--;
+    if (c === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+    cur += c;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
+}
+
+const attrEscape = (v) => String(v).replace(/"/g, '&quot;').replace(/>/g, '→');
+
+// 코드가 태그 안쪽 글(props.children)을 쓰는지
+export const usesBody = (code) => /\bchildren\b/.test(String(code || ''));
+
+// 빈 값 형식 줄(쌍태그). 기본값이 있으면 그 값을 보여 준다. 본문을 쓰는 컴포넌트는 태그 사이에 자리 표시.
+export function formatLine(tag, props, body = false) {
+  const attrs = (props || []).map((p) => ` ${p.name}="${attrEscape(p.def || '')}"`).join('');
+  return `<${tag}${attrs}>${body ? '본문' : ''}</${tag}>`;
+}
+
+// 프롬프트에 넣을 묶음 안내. 들어가는 것은 형식 줄과 지침뿐(JSX 코드는 화면에서만 쓴다).
+// sets: [{ name, header, components: [{ tag, kind: 'ledger'|'card', formatLine }], guides: [text] }]
+// header가 켜져 있으면 컴포넌트마다 「기록장: 응답 끝에 하나 / 카드: 장면이 부를 때만」 안내를 붙인다.
+export const TAG_RULE = 'Tags are rendered by the app: always a pair tag <X ...></X> (never self-closing), English tag and attribute names, values in Korean, never ">" or a double quote inside a value (use →), never inside a code block. Keep attribute names and order.';
+export function componentPrompt(sets) {
+  const parts = [];
+  for (const set of sets || []) {
+    const comps = (set?.components || []).filter((c) => c && TAG_NAME_RE.test(c.tag));
+    const guides = (set?.guides || []).map((g) => String(g || '').trim()).filter(Boolean);
+    if (!comps.length && !guides.length) continue;
+    const sec = [`## ${String(set.name || '').trim() || 'Components'}`];
+    for (const c of comps) {
+      const line = c.formatLine || formatLine(c.tag, []);
+      if (set.header === false) sec.push(line);
+      else sec.push(c.kind === 'card'
+        ? `### ${c.tag} (card: only when the scene calls for it, anywhere in the response)\n${line}`
+        : `### ${c.tag} (ledger: exactly one at the very end of every response; carry over the previous one and update only what this response established)\n${line}`);
+    }
+    sec.push(...guides);
+    parts.push(sec.join('\n\n'));
+  }
+  if (!parts.length) return '';
+  return ['# Output components (dramaturg)', TAG_RULE, ...parts].join('\n\n');
+}
+
+// 대화 기록 속 기록장 태그는 최근 keep개 응답 것만 남긴다(프롬프트에서만. 저장된 메시지는 그대로).
+export function trimLedgers(messages, tags, keep = 5) {
+  const names = (tags || []).filter((t) => TAG_NAME_RE.test(t));
+  if (!names.length || keep < 0) return messages;
+  const re = new RegExp(`<(${names.join('|')})\\b[^>]*>[\\s\\S]*?</\\1\\s*>`, 'gi');
+  const has = (m) => m?.__isChatHistory === true && m.role === 'assistant' && typeof m.content === 'string' && (re.lastIndex = 0, re.test(m.content));
+  let seen = 0;
+  const out = messages.slice();
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (!has(out[i])) continue;
+    seen++;
+    if (seen <= keep) continue;
+    re.lastIndex = 0;
+    const content = out[i].content.replace(re, '').replace(/\n{3,}/g, '\n\n').trim();
+    out[i] = { ...out[i], content };
+  }
+  return out;
+}
+
 
 // 드라마투르그 · 백엔드 서비스. 저장은 확장 사용자별 저장소(userStorage)만 쓴다.
-//   settings.json      { judgment: string|null, exclude: { [presetId]: string[] } }
-//   chats/<chatId>.json { enabled: boolean }
+//   settings.json      { judgment: string|null, exclude: { [presetId]: string[] }, files: FileMeta[], ledgerKeep: number, sets: id[], jsx: id[] }
+//   sets/<id>.json      묶음 { id, name, header, components: [{ id, tag, kind, source, code, jsxId, formatLine, enabled }], guides: [{ id, name, text, enabled }] }
+//   jsx/<id>.json       JSX 보관함 { id, name, tag, code }  (묶음의 컴포넌트가 source:'link'로 불러 씀)
+//   chats/<chatId>.json { judgment: boolean, sets: id[] }   (판정 사용, 이 채팅에서 쓰는 묶음들)
+//   files/<name>        첨부 파일 원본(이미지·JSON 등)
 //   dice/<chatId>.json  { [userMessageId]: { hash, rolls: [{ d1, d2, at }] } }
 const ID_RE = /^[\w-]{1,128}$/;
 const validId = (v) => typeof v === 'string' && ID_RE.test(v);
 const MAX_DICE = 400;
 const MAX_ROLLS = 20;
+const MAX_FILE = 4 * 1024 * 1024;
+const FILE_NAME_RE = /^[^\\/:*?"<>|\u0000-\u001f]{1,80}$/;
+const MAX_CODE = 200000;
+const MAX_GUIDE = 20000;
+const MAX_SETS = 50;
+const MAX_JSX = 100;
+const MAX_ITEMS = 20; // 묶음 하나의 컴포넌트·지침 수
+const MAX_NAME = 60;
+const RESERVED_TAG = /^(check|dice)$/i;
 
 export function createService(api) {
   const readJson = async (path, user, fallback) => {
@@ -219,25 +334,56 @@ export function createService(api) {
   const writeJson = (path, value, user) => api.userStorage.setJson(path, value, { userId: user, indent: 2 });
 
   // 매크로 처리 단계는 자주 불리므로 사용자별로 켜진 채팅·제외 블록 id를 메모리에 둔다.
-  const cache = new Map(); // user → { settings, enabled: Map<chatId, boolean> }
+  const cache = new Map(); // user → { settings, enabled: Map<chatId, rec>, sets: Map, jsx: Map }
   const userCache = async (user) => {
     let c = cache.get(user);
     if (!c) {
-      const settings = await readJson('settings.json', user, {});
-      c = { settings: cleanSettings(settings), enabled: new Map() };
+      const settings = cleanSettings(await readJson('settings.json', user, {}));
+      const sets = new Map();
+      const jsx = new Map();
+      for (const id of settings.jsx) { const j = cleanJsx(await readJson(`jsx/${id}.json`, user, null)); if (j && j.id === id) jsx.set(id, j); }
+      for (const id of settings.sets) { const x = cleanSet(await readJson(`sets/${id}.json`, user, null)); if (x && x.id === id) sets.set(id, x); }
+      settings.sets = settings.sets.filter((id) => sets.has(id));
+      settings.jsx = settings.jsx.filter((id) => jsx.has(id));
+      c = { settings, enabled: new Map(), sets, jsx };
       cache.set(user, c);
     }
     return c;
   };
+  const newId = (p) => `${p}${Date.now().toString(36)}${Math.floor(rand() * 1e8).toString(36)}`;
+
+  // 묶음의 컴포넌트를 실제 코드·태그·형식 줄로 푼다(연결된 JSX는 보관함에서).
+  function resolveComp(c, comp) {
+    let code = comp.code, tag = comp.tag, at = comp.updatedAt || 0, broken = false;
+    if (comp.source === 'link') {
+      const j = c.jsx.get(comp.jsxId);
+      if (j) { code = j.code; tag = j.tag; at = Math.max(at, j.updatedAt || 0); } else broken = true;
+    }
+    const auto = TAG_NAME_RE.test(tag) ? formatLine(tag, propsFromCode(code), usesBody(code)) : '';
+    return { id: comp.id, tag, kind: comp.kind, enabled: comp.enabled, source: comp.source, jsxId: comp.jsxId, code, updatedAt: at, broken, autoFormat: auto, rawFormat: comp.formatLine, formatLine: comp.formatLine || auto };
+  }
+  const resolveSet = (c, set) => ({ ...set, components: set.components.map((x) => resolveComp(c, x)) });
+  const orderedSets = (c) => c.settings.sets.map((id) => c.sets.get(id)).filter(Boolean);
   const excludedIds = (c) => new Set(Object.values(c.settings.exclude).flat());
 
-  async function isEnabled(chatId, user) {
+  async function chatRec(chatId, user) {
     const c = await userCache(user);
     if (c.enabled.has(chatId)) return c.enabled.get(chatId);
-    const rec = await readJson(`chats/${chatId}.json`, user, {});
-    const on = rec?.enabled === true;
-    c.enabled.set(chatId, on);
-    return on;
+    const raw = await readJson(`chats/${chatId}.json`, user, {});
+    // 0.1의 { enabled }는 판정 사용으로 옮긴다.
+    const rec = {
+      judgment: typeof raw?.judgment === 'boolean' ? raw.judgment : raw?.enabled === true,
+      sets: Array.isArray(raw?.sets) ? raw.sets.filter(validId) : [],
+    };
+    c.enabled.set(chatId, rec);
+    return rec;
+  }
+  const judgmentOn = async (chatId, user) => (await chatRec(chatId, user)).judgment;
+  async function saveChatRec(chatId, user, patch) {
+    const rec = { ...(await chatRec(chatId, user)), ...patch };
+    await writeJson(`chats/${chatId}.json`, rec, user);
+    (await userCache(user)).enabled.set(chatId, rec);
+    return rec;
   }
 
   async function saveSettings(user, patch) {
@@ -292,13 +438,15 @@ export function createService(api) {
       const gen = context?.generationType;
       if (!validId(chatId) || typeof user !== 'string' || !user) return messages;
       if (gen === 'quiet' || gen === 'impersonate') return messages;
-      if (!(await isEnabled(chatId, user))) return messages;
+      const rec = await chatRec(chatId, user);
       const c = await userCache(user);
+      const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
+      if (!rec.judgment && !active.length) return messages;
       let list = Array.isArray(messages) ? messages : [];
 
-      // 블록 제외(매크로가 없는 블록): 지금 프리셋의 고른 블록 글을 뺀다.
+      // 블록 제외(매크로가 없는 블록): 판정을 쓸 때만, 지금 프리셋의 고른 블록 글을 뺀다.
       const presetId = context.presetId;
-      const ids = presetId ? c.settings.exclude[presetId] || [] : [];
+      const ids = rec.judgment && presetId ? c.settings.exclude[presetId] || [] : [];
       if (ids.length && api.presets?.blocks?.get) {
         const texts = [];
         for (const id of ids) {
@@ -310,13 +458,32 @@ export function createService(api) {
         list = stripBlocks(list, texts).messages;
       }
 
-      const turn = lastUserTurn(list);
-      if (!turn) return list;
-      const d = await diceFor(chatId, turn, gen, user, context.isDryRun === true);
-      if (!d) return list;
-      const text = `${c.settings.judgment || DEFAULT_JUDGMENT}\n\n${diceLine(d.d1, d.d2)}`;
-      const { messages: out, at } = injectJudgment(list, text);
-      return { messages: out, breakdown: at >= 0 ? [{ messageIndex: at, name: '드라마투르그 · 판정' }] : [] };
+      // 이 채팅의 묶음: 기록장 태그는 최근 n개 응답 것만 프롬프트에 남긴다.
+      const enabledComps = active.flatMap((x) => x.components.filter((k) => k.enabled && !k.broken));
+      const ledgerTags = [...new Set(enabledComps.filter((k) => k.kind !== 'card').map((k) => k.tag))];
+      if (ledgerTags.length) list = trimLedgers(list, ledgerTags, c.settings.ledgerKeep);
+
+      const breakdown = [];
+      const turn = rec.judgment ? lastUserTurn(list) : null;
+      const d = turn ? await diceFor(chatId, turn, gen, user, context.isDryRun === true) : null;
+      if (d) {
+        const text = `${c.settings.judgment || DEFAULT_JUDGMENT}\n\n${diceLine(d.d1, d.d2)}`;
+        const r = injectJudgment(list, text);
+        list = r.messages;
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 판정' });
+      }
+      const cmpText = componentPrompt(active.map((x) => ({
+        name: x.name, header: x.header,
+        components: x.components.filter((k) => k.enabled && !k.broken),
+        guides: x.guides.filter((g) => g.enabled).map((g) => g.text),
+      })));
+      if (cmpText) {
+        const r = injectJudgment(list, cmpText);
+        list = r.messages;
+        for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 형식' });
+      }
+      return breakdown.length ? { messages: list, breakdown } : list;
     } catch (error) {
       if (error?.name === 'AbortError') throw error;
       try { api.log?.warn?.(`드라마투르그: 판정을 넣지 못했습니다 — ${error?.message || error}`); } catch {}
@@ -334,7 +501,7 @@ export function createService(api) {
       if (!id || !validId(chatId) || typeof user !== 'string' || !user) return;
       const c = await userCache(user);
       if (!excludedIds(c).has(id)) return;
-      if (!(await isEnabled(chatId, user))) return;
+      if (!(await judgmentOn(chatId, user))) return;
       return { text: '', volatile: true };
     } catch { return; }
   }
@@ -345,9 +512,12 @@ export function createService(api) {
     switch (payload.type) {
       case 'load': {
         const c = await userCache(user);
-        const out = { judgment: c.settings.judgment, defaultJudgment: DEFAULT_JUDGMENT, enabled: false, preset: null, blocks: [], excluded: [] };
+        const out = { judgment: c.settings.judgment, defaultJudgment: DEFAULT_JUDGMENT, chatJudgment: false, preset: null, blocks: [], excluded: [],
+          ...library(c), files: c.settings.files, ledgerKeep: c.settings.ledgerKeep, chatSets: [] };
         if (!validId(chatId)) return out;
-        out.enabled = await isEnabled(chatId, user);
+        const rec = await chatRec(chatId, user);
+        out.chatJudgment = rec.judgment;
+        out.chatSets = rec.sets.filter((id) => c.sets.has(id));
         try {
           const active = await api.presets.getActive(chatId, user);
           const pid = active?.preset_id || null;
@@ -363,12 +533,14 @@ export function createService(api) {
         } catch (e) { out.presetError = e?.message || String(e); }
         return out;
       }
-      case 'setEnabled': {
+      case 'setChat': {
         if (!validId(chatId)) throw new Error('채팅이 없습니다');
-        const on = payload.enabled === true;
-        await writeJson(`chats/${chatId}.json`, { enabled: on }, user);
-        (await userCache(user)).enabled.set(chatId, on);
-        return { enabled: on };
+        const c = await userCache(user);
+        const patch = {};
+        if (typeof payload.judgment === 'boolean') patch.judgment = payload.judgment;
+        if (Array.isArray(payload.sets)) patch.sets = [...new Set(payload.sets.filter((id) => validId(id) && c.sets.has(id)))];
+        const rec = await saveChatRec(chatId, user, patch);
+        return { chatJudgment: rec.judgment, chatSets: rec.sets };
       }
       case 'setExclude': {
         const pid = payload.presetId;
@@ -384,6 +556,125 @@ export function createService(api) {
         const text = raw && raw !== DEFAULT_JUDGMENT.trim() ? raw : null;
         const s = await saveSettings(user, { judgment: text });
         return { judgment: s.judgment };
+      }
+      case 'components': {
+        // 화면이 태그를 그릴 때 쓰는 목록(모든 묶음, 코드까지 푼 것)
+        const c = await userCache(user);
+        return { sets: orderedSets(c).map((x) => resolveSet(c, x)), files: c.settings.files };
+      }
+      case 'formatLine': {
+        // 코드에서 형식 줄을 다시 만든다(저장하지 않음)
+        const tag = String(payload.tag || '').trim();
+        if (!TAG_NAME_RE.test(tag)) throw new Error('태그 이름을 먼저 정해 주세요.');
+        const code = String(payload.code || '');
+        return { formatLine: formatLine(tag, propsFromCode(code), usesBody(code)) };
+      }
+      case 'saveSet': {
+        const c = await userCache(user);
+        const set = checkSet(c, payload.set || {});
+        if (!c.sets.has(set.id) && c.settings.sets.length >= MAX_SETS) throw new Error(`묶음은 ${MAX_SETS}개까지 만들 수 있습니다.`);
+        await writeJson(`sets/${set.id}.json`, set, user);
+        c.sets.set(set.id, set);
+        if (!c.settings.sets.includes(set.id)) await saveSettings(user, { sets: [...c.settings.sets, set.id] });
+        return { set: resolveSet(c, set), ...library(c) };
+      }
+      case 'deleteSet': {
+        const c = await userCache(user);
+        if (!c.sets.has(payload.id)) return library(c);
+        try { await api.userStorage.delete(`sets/${payload.id}.json`, user); } catch {}
+        c.sets.delete(payload.id);
+        await saveSettings(user, { sets: c.settings.sets.filter((id) => id !== payload.id) });
+        return library(c);
+      }
+      case 'saveJsx': {
+        const c = await userCache(user);
+        const x = payload.jsx || {};
+        const id = validId(x.id) && c.jsx.has(x.id) ? x.id : newId('j');
+        const tag = String(x.tag || '').trim();
+        if (!TAG_NAME_RE.test(tag)) throw new Error('태그 이름은 영문으로 시작하고 영문·숫자·_·-만 씁니다(40자까지).');
+        if (RESERVED_TAG.test(tag)) throw new Error('check·dice는 드라마투르그가 쓰는 이름입니다.');
+        const code = String(x.code || '');
+        if (code.length > MAX_CODE) throw new Error(`코드는 ${MAX_CODE}자까지입니다.`);
+        if (!c.jsx.has(id) && c.settings.jsx.length >= MAX_JSX) throw new Error(`보관함은 ${MAX_JSX}개까지입니다.`);
+        const j = { id, name: String(x.name || '').trim().slice(0, MAX_NAME) || tag, tag, code, updatedAt: Date.now() };
+        await writeJson(`jsx/${id}.json`, j, user);
+        c.jsx.set(id, j);
+        if (!c.settings.jsx.includes(id)) await saveSettings(user, { jsx: [...c.settings.jsx, id] });
+        return { jsx: j, ...library(c) };
+      }
+      case 'deleteJsx': {
+        const c = await userCache(user);
+        const users = orderedSets(c).filter((x) => x.components.some((k) => k.source === 'link' && k.jsxId === payload.id)).map((x) => x.name);
+        if (users.length) throw new Error(`이 JSX를 쓰는 묶음이 있습니다: ${users.join(', ')}. 연결을 먼저 풀어 주세요.`);
+        try { await api.userStorage.delete(`jsx/${payload.id}.json`, user); } catch {}
+        c.jsx.delete(payload.id);
+        await saveSettings(user, { jsx: c.settings.jsx.filter((id) => id !== payload.id) });
+        return library(c);
+      }
+      case 'exportSet': {
+        // 묶음 하나를 파일로: 연결된 JSX도 함께 담는다.
+        const c = await userCache(user);
+        const set = c.sets.get(payload.id);
+        if (!set) throw new Error('묶음이 없습니다.');
+        const jsx = [...new Set(set.components.filter((k) => k.source === 'link').map((k) => k.jsxId))].map((id) => c.jsx.get(id)).filter(Boolean);
+        return { file: { format: 'dramaturg-set', version: 1, set, jsx } };
+      }
+      case 'importSet': {
+        const c = await userCache(user);
+        const f = payload.file;
+        if (!f || f.format !== 'dramaturg-set' || !f.set) throw new Error('드라마투르그 묶음 파일이 아닙니다.');
+        // 연결된 JSX: 보관함에 같은 태그·같은 코드가 있으면 그것을, 없으면 새로 넣는다.
+        const map = new Map();
+        for (const raw of Array.isArray(f.jsx) ? f.jsx : []) {
+          const j = cleanJsx(raw);
+          if (!j) continue;
+          const same = [...c.jsx.values()].find((o) => o.tag === j.tag && o.code === j.code);
+          if (same) { map.set(j.id, same.id); continue; }
+          const r = await run({ type: 'saveJsx', jsx: { name: j.name, tag: j.tag, code: j.code } }, user);
+          map.set(j.id, r.jsx.id);
+        }
+        const src = cleanSet(f.set) || {};
+        const names = new Set(orderedSets(c).map((x) => x.name));
+        let name = src.name || '가져온 묶음';
+        while (names.has(name)) name = `${name} (가져옴)`;
+        const set = {
+          ...src, id: undefined, name,
+          components: (src.components || []).map((k) => ({ ...k, id: undefined, jsxId: k.source === 'link' ? map.get(k.jsxId) || '' : '' })),
+          guides: (src.guides || []).map((g) => ({ ...g, id: undefined })),
+        };
+        return run({ type: 'saveSet', set }, user);
+      }
+      case 'setLedgerKeep': {
+        const n = Math.max(0, Math.min(50, Math.floor(Number(payload.keep))));
+        if (!Number.isFinite(n)) throw new Error('숫자를 넣어 주세요.');
+        const s = await saveSettings(user, { ledgerKeep: n });
+        return { ledgerKeep: s.ledgerKeep };
+      }
+      case 'fileUpload': {
+        const name = String(payload.name || '').trim();
+        if (!FILE_NAME_RE.test(name) || name.startsWith('.')) throw new Error('파일 이름에 쓸 수 없는 글자가 있습니다.');
+        const bytes = Uint8Array.from(atob(String(payload.b64 || '')), (ch) => ch.charCodeAt(0));
+        if (!bytes.length || bytes.length > MAX_FILE) throw new Error('파일은 4MB까지 넣을 수 있습니다.');
+        await api.userStorage.writeBinary(`files/${name}`, bytes, user);
+        const c = await userCache(user);
+        const meta = { name, mime: String(payload.mime || 'application/octet-stream').slice(0, 100), size: bytes.length, at: Date.now() };
+        await saveSettings(user, { files: [...c.settings.files.filter((f) => f.name !== name), meta] });
+        return { file: meta };
+      }
+      case 'fileGet': {
+        const c = await userCache(user);
+        const meta = c.settings.files.find((f) => f.name === payload.name);
+        if (!meta) throw new Error(`첨부 파일 「${payload.name}」이 없습니다.`);
+        const bytes = await api.userStorage.readBinary(`files/${meta.name}`, user);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        return { name: meta.name, mime: meta.mime, b64: btoa(bin) };
+      }
+      case 'fileDelete': {
+        const c = await userCache(user);
+        try { await api.userStorage.delete(`files/${payload.name}`, user); } catch {}
+        await saveSettings(user, { files: c.settings.files.filter((f) => f.name !== payload.name) });
+        return {};
       }
       case 'dice': {
         // 칩: 응답 메시지 바로 앞 사용자 메시지의 주사위 기록
@@ -408,6 +699,56 @@ export function createService(api) {
     }
   }
 
+  // 묶음·보관함 요약(화면 목록용). 보관함 코드도 함께 보낸다(미리 보기·연결 고르기).
+  function library(c) {
+    const sets = orderedSets(c).map((x) => resolveSet(c, x));
+    const jsx = c.settings.jsx.map((id) => c.jsx.get(id)).filter(Boolean).map((j) => ({
+      ...j, usedBy: orderedSets(c).filter((x) => x.components.some((k) => k.source === 'link' && k.jsxId === j.id)).map((x) => x.name),
+    }));
+    return { sets, jsxList: jsx };
+  }
+
+  // 저장 전 묶음 검사
+  function checkSet(c, x) {
+    const name = String(x.name || '').trim().slice(0, MAX_NAME);
+    if (!name) throw new Error('묶음 이름을 정해 주세요.');
+    if (orderedSets(c).some((o) => o.name === name && o.id !== x.id)) throw new Error(`「${name}」 묶음이 이미 있습니다.`);
+    const comps = (Array.isArray(x.components) ? x.components : []).slice(0, MAX_ITEMS + 1);
+    const guides = (Array.isArray(x.guides) ? x.guides : []).slice(0, MAX_ITEMS + 1);
+    if (comps.length > MAX_ITEMS || guides.length > MAX_ITEMS) throw new Error(`컴포넌트·지침은 묶음마다 ${MAX_ITEMS}개까지입니다.`);
+    const seen = new Set();
+    const components = comps.map((k, i) => {
+      const source = k.source === 'link' ? 'link' : 'inline';
+      let tag = String(k.tag || '').trim();
+      if (source === 'link') {
+        const j = c.jsx.get(k.jsxId);
+        if (!j) throw new Error(`${i + 1}번째 컴포넌트: 연결할 JSX를 보관함에서 골라 주세요.`);
+        tag = j.tag;
+      }
+      if (!TAG_NAME_RE.test(tag)) throw new Error(`${i + 1}번째 컴포넌트: 태그 이름은 영문으로 시작하고 영문·숫자·_·-만 씁니다.`);
+      if (RESERVED_TAG.test(tag)) throw new Error('check·dice는 드라마투르그가 쓰는 이름입니다.');
+      if (seen.has(tag.toLowerCase())) throw new Error(`「${tag}」 태그가 이 묶음에 두 번 있습니다.`);
+      seen.add(tag.toLowerCase());
+      const code = source === 'inline' ? String(k.code || '') : '';
+      if (code.length > MAX_CODE) throw new Error(`「${tag}」 코드는 ${MAX_CODE}자까지입니다.`);
+      const fl = String(k.formatLine || '').trim();
+      return {
+        id: validId(k.id) ? k.id : newId('k'), tag, kind: k.kind === 'card' ? 'card' : 'ledger', source, code,
+        jsxId: source === 'link' ? k.jsxId : '', formatLine: fl.slice(0, 4000), enabled: k.enabled !== false, updatedAt: Date.now(),
+      };
+    });
+    const gnames = new Set();
+    const gl = guides.map((g, i) => {
+      const gname = String(g.name || '').trim().slice(0, MAX_NAME) || `지침 ${i + 1}`;
+      const text = String(g.text || '').replace(/\r\n/g, '\n');
+      if (text.length > MAX_GUIDE) throw new Error(`「${gname}」 지침은 ${MAX_GUIDE}자까지입니다.`);
+      if (gnames.has(gname)) throw new Error(`「${gname}」 지침 이름이 두 번 있습니다.`);
+      gnames.add(gname);
+      return { id: validId(g.id) ? g.id : newId('g'), name: gname, text, enabled: g.enabled !== false };
+    });
+    return { id: validId(x.id) ? x.id : newId('s'), name, header: x.header !== false, components, guides: gl, updatedAt: Date.now() };
+  }
+
   async function precedingUser(chatId, messageId) {
     let list = null;
     try { list = await api.chat.getMessages(chatId, { light: true, includeExtra: false }); } catch {}
@@ -427,10 +768,41 @@ export function createService(api) {
   return { intercept, macro, run, forgetChat };
 }
 
+function cleanJsx(j) {
+  if (!j || typeof j.id !== 'string' || !TAG_NAME_RE.test(String(j.tag || ''))) return null;
+  return { id: j.id, name: String(j.name || j.tag), tag: j.tag, code: String(j.code || ''), updatedAt: Number(j.updatedAt) || 0 };
+}
+
+function cleanSet(x) {
+  if (!x || typeof x !== 'object') return null;
+  return {
+    id: typeof x.id === 'string' ? x.id : undefined,
+    name: String(x.name || ''),
+    header: x.header !== false,
+    components: (Array.isArray(x.components) ? x.components : []).filter((k) => k && typeof k === 'object').map((k) => ({
+      id: typeof k.id === 'string' ? k.id : undefined, tag: String(k.tag || ''), kind: k.kind === 'card' ? 'card' : 'ledger',
+      source: k.source === 'link' ? 'link' : 'inline', code: String(k.code || ''), jsxId: String(k.jsxId || ''),
+      formatLine: String(k.formatLine || ''), enabled: k.enabled !== false, updatedAt: Number(k.updatedAt) || 0,
+    })),
+    guides: (Array.isArray(x.guides) ? x.guides : []).filter((g) => g && typeof g === 'object').map((g) => ({
+      id: typeof g.id === 'string' ? g.id : undefined, name: String(g.name || ''), text: String(g.text || ''), enabled: g.enabled !== false,
+    })),
+    updatedAt: Number(x.updatedAt) || 0,
+  };
+}
+
 function cleanSettings(s) {
   const exclude = {};
   for (const [k, v] of Object.entries(s?.exclude || {})) if (Array.isArray(v)) exclude[k] = v.filter((x) => typeof x === 'string');
-  return { judgment: typeof s?.judgment === 'string' && s.judgment.trim() ? s.judgment : null, exclude };
+  const ids = (v) => (Array.isArray(v) ? [...new Set(v.filter((x) => typeof x === 'string' && /^[\w-]{1,128}$/.test(x)))] : []);
+  const files = (Array.isArray(s?.files) ? s.files : []).filter((f) => f && typeof f.name === 'string')
+    .map((f) => ({ name: f.name, mime: String(f.mime || ''), size: Number(f.size) || 0, at: Number(f.at) || 0 }));
+  const keep = Number(s?.ledgerKeep);
+  return {
+    judgment: typeof s?.judgment === 'string' && s.judgment.trim() ? s.judgment : null,
+    exclude, files, sets: ids(s?.sets), jsx: ids(s?.jsx),
+    ledgerKeep: Number.isFinite(keep) && keep >= 0 ? Math.min(50, Math.floor(keep)) : 5,
+  };
 }
 
 

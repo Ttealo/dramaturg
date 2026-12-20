@@ -1,4 +1,4 @@
-import { parseTag, chipModel } from './core.js';
+import { parseTag, chipModel, propsFromCode, formatLine, usesBody, TAG_NAME_RE } from './core.js';
 
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
 const CSS = `
@@ -20,6 +20,15 @@ const CSS = `
 .dmt-badge{font-size:11px;padding:1px 8px;border-radius:99px;border:1px solid currentColor;color:var(--lumiverse-text-muted);white-space:nowrap}
 .dmt-badge-custom{color:var(--lumiverse-primary,#6b5cff)}
 .dmt-badge-edit{color:#c98a1b}
+.dmt-root input[type=text],.dmt-root input[type=number],.dmt-root select{box-sizing:border-box;padding:5px 8px;background:var(--lumiverse-fill);border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);color:var(--lumiverse-text);font:inherit}
+.dmt-root textarea.dmt-code{min-height:200px}
+.dmt-root textarea.dmt-short{min-height:90px}
+.dmt-item{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);background:var(--lumiverse-fill)}
+.dmt-item b{font-family:ui-monospace,monospace}
+.dmt-grow{flex:1 1 auto}
+.dmt-warn{padding:8px 10px;border-radius:var(--lumiverse-radius,6px);border:1px solid var(--lumiverse-warning,#c98a1b);font-size:12px;line-height:1.5}
+.dmt-preview{border:1px dashed var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);padding:6px;min-height:40px}
+.dmt-label{font-size:12px;font-weight:600;margin-top:4px}
 `;
 
 // 칩은 그림자 영역 안에 그리므로 앱 스타일과 따로 둔다.
@@ -44,6 +53,7 @@ function el(tag, props = {}, children = []) {
     if (v === undefined || v === null) continue;
     if (k === 'class') node.className = v;
     else if (k === 'text') node.textContent = v;
+    else if (k === 'style') node.setAttribute('style', v);
     else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
     else if (k in node) node[k] = v;
     else node.setAttribute(k, v);
@@ -54,12 +64,21 @@ function el(tag, props = {}, children = []) {
 const btn = (text, onclick, opts = {}) => el('button', { class: `dmt-btn${opts.primary ? ' dmt-primary' : ''}`, type: 'button', text, disabled: !!opts.disabled, onclick });
 
 const KEY_PREFIX = 'dmt-check-';
+const CMP_PREFIX = 'dmt-cmp-';
+const RUNTIME_PATH = 'runtime.js';
+const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+function bytesToB64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const keyHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
 
 export function setup(ctx) {
   const tab = ctx.ui.registerDrawerTab({
     id: 'dramaturg', title: '드라마투르그', shortName: '드라마',
-    description: '엔진 주사위(2d6)와 판정 칩, 프리셋 블록 제외',
+    description: '엔진 주사위(2d6) 판정, 묶음(JSX 화면 + 지침), 프리셋 블록 제외',
     keywords: ['dramaturg', 'dice', 'judgment', '드라마투르그', '주사위', '판정'],
     headerTitle: '드라마투르그',
   });
@@ -72,6 +91,10 @@ export function setup(ctx) {
   try { chatId = ctx.getActiveChat?.()?.chatId || null; } catch {}
   let data = null;
   let judgmentDraft = null;
+  let setDraft = null, setOrig = '';   // 고치는 중인 묶음
+  let jsxDraft = null, jsxOrig = '';   // 고치는 중인 보관함 JSX
+  let openItem = '';                    // 묶음 편집에서 펼친 항목 (k0, g1 …)
+  let cmpPreviewOff = null; // 미리 보기 지우는 함수
   let status = { text: '', error: false };
   let seq = 0;
   const pending = new Map(); // requestId → resolve
@@ -94,6 +117,8 @@ export function setup(ctx) {
     if (!r.ok) { status = { text: r.error, error: true }; render(); return; }
     data = r;
     judgmentDraft = null;
+    applySets(r.sets || []);
+    files = r.files || files;
     render();
   }
 
@@ -102,23 +127,14 @@ export function setup(ctx) {
     if (!chatId) { root.append(el('div', { class: 'dmt-muted', text: '채팅을 열면 설정이 보입니다.' })); return; }
     if (!data) { root.append(el('div', { class: 'dmt-muted', text: '불러오는 중…' })); return; }
 
-    const toggle = el('input', { type: 'checkbox', checked: data.enabled, onchange: async (e) => {
-      const r = await call('setEnabled', { enabled: e.target.checked });
-      status = r.ok ? { text: r.enabled ? '이 채팅에서 켰습니다.' : '이 채팅에서 껐습니다.', error: false } : { text: r.error, error: true };
-      if (r.ok) data.enabled = r.enabled;
-      render();
-    } });
-    root.append(el('div', { class: 'dmt-sec' }, [
-      el('label', { class: 'dmt-switch' }, [toggle, el('span', { text: '이 채팅에서 드라마투르그 켜기' })]),
-      el('div', { class: 'dmt-muted', text: '켜면 사용자 입력마다 엔진이 2d6을 굴려 판정식과 함께 프롬프트에 넣습니다. 스와이프·다시 생성은 같은 주사위를 씁니다.' }),
-    ]));
+    renderChat();
 
     // 블록 제외
     const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '프리셋 블록 제외 (항시)' })]);
     if (!data.preset) {
       sec.append(el('div', { class: 'dmt-muted', text: data.presetError ? `프리셋을 읽지 못했습니다: ${data.presetError}` : '이 채팅에 쓰는 프리셋이 없습니다.' }));
     } else {
-      sec.append(el('div', { class: 'dmt-muted', text: `프리셋 「${data.preset.name || data.preset.id}」. 고른 블록은 드라마투르그가 켜진 채팅에서 늘 빠집니다. 프리셋 자체는 바뀌지 않습니다.` }));
+      sec.append(el('div', { class: 'dmt-muted', text: `프리셋 「${data.preset.name || data.preset.id}」. 고른 블록은 「판정 사용」이 켜진 채팅에서 늘 빠집니다. 프리셋 자체는 바뀌지 않습니다.` }));
       const chosen = new Set(data.excluded);
       for (const b of data.blocks) {
         const cb = el('input', { type: 'checkbox', checked: chosen.has(b.id), onchange: async (e) => {
@@ -182,7 +198,337 @@ export function setup(ctx) {
       el('div', { class: 'dmt-row' }, actions),
     ]));
 
+    renderSets();
+    renderLibrary();
+    renderFiles();
+
     if (status.text) root.append(el('div', { class: `dmt-status${status.error ? ' dmt-err' : ''}`, text: status.text }));
+  }
+
+  const done = (r, okText) => { status = r.ok ? { text: okText, error: false } : { text: r.error, error: true }; return r.ok; };
+  const confirmBox = async (title, message) => (typeof ctx.ui?.showConfirm === 'function'
+    ? (await ctx.ui.showConfirm({ title, message }).catch(() => null))?.confirmed === true : true);
+  const clone = (v) => JSON.parse(JSON.stringify(v));
+  const fnName = (code) => /function\s+([A-Za-z][\w$]*)\s*\(/.exec(String(code || ''))?.[1] || '';
+  const download = (name, text, type = 'application/json') => {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const a = el('a', { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+  const safeFile = (s) => String(s || 'dramaturg').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60);
+  async function pickText(accept) {
+    if (typeof ctx.uploads?.pickFile !== 'function') throw new Error('파일 고르기를 쓸 수 없습니다.');
+    const picked = await ctx.uploads.pickFile({ accept, multiple: false, maxSizeBytes: 4 * 1024 * 1024 });
+    const f = picked?.[0];
+    return f ? { name: f.name, text: new TextDecoder().decode(f.bytes) } : null;
+  }
+  const libJsx = (id) => (data.jsxList || []).find((j) => j.id === id);
+  // 화면 편집용: 컴포넌트의 지금 코드·태그·자동 형식 줄
+  const compView = (k) => {
+    const code = k.source === 'link' ? libJsx(k.jsxId)?.code || '' : k.code;
+    const tag = k.source === 'link' ? libJsx(k.jsxId)?.tag || '' : k.tag;
+    const auto = TAG_NAME_RE.test(tag) ? formatLine(tag, propsFromCode(code), usesBody(code)) : '';
+    return { code, tag, auto };
+  };
+  const previewBox = (getComp) => {
+    const box = el('div', { class: 'dmt-preview' }, [el('span', { class: 'dmt-muted', text: '「미리 보기」를 누르면 형식 줄의 값으로 그려 봅니다.' })]);
+    const run = async () => {
+      cmpPreviewOff?.(); cmpPreviewOff = null;
+      const comp = getComp();
+      if (!TAG_NAME_RE.test(comp.tag)) { box.replaceChildren(el('span', { class: 'dmt-muted', text: '태그 이름이 없습니다.' })); return; }
+      const line = comp.formatLine || formatLine(comp.tag, propsFromCode(comp.code), usesBody(comp.code));
+      const props = parseTag(line, comp.tag) || {};
+      const inner = /^<[^>]*>([\s\S]*)<\/[^>]+>\s*$/.exec(line)?.[1] || '';
+      const host = el('div'); box.replaceChildren(host);
+      try { cmpPreviewOff = await renderInto(host.attachShadow({ mode: 'open' }), { ...comp, id: `draft-${Date.now()}`, updatedAt: Date.now() }, props, inner); }
+      catch (e) { box.replaceChildren(el('span', { class: 'dmt-err', text: `미리 보기 실패: ${e?.message || e}` })); }
+    };
+    return { box, run };
+  };
+
+  // 이 채팅 ---------------------------------------------------------------------
+  function renderChat() {
+    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '이 채팅' })]);
+    const judg = el('input', { type: 'checkbox', checked: data.chatJudgment, onchange: async (e) => {
+      const r = await call('setChat', { judgment: e.target.checked });
+      if (done(r, r.chatJudgment ? '판정을 씁니다.' : '판정을 쓰지 않습니다.')) data.chatJudgment = r.chatJudgment;
+      render();
+    } });
+    sec.append(el('label', { class: 'dmt-switch' }, [judg, el('span', { text: '판정 사용 (엔진 2d6)' })]),
+      el('div', { class: 'dmt-muted', text: '켜면 입력마다 엔진이 2d6을 굴려 판정식과 함께 넣고, 아래 「프리셋 블록 제외」도 적용합니다. 끄면 주사위·판정식·블록 제외가 모두 빠집니다.' }));
+    const sets = data.sets || [];
+    sec.append(el('div', { class: 'dmt-label', text: '이 채팅에서 쓸 묶음 (여러 개 가능)' }));
+    if (!sets.length) sec.append(el('div', { class: 'dmt-muted', text: '아직 묶음이 없습니다. 아래 「묶음」에서 만드세요.' }));
+    const on = new Set(data.chatSets || []);
+    for (const s of sets) {
+      const cb = el('input', { type: 'checkbox', checked: on.has(s.id), onchange: async (e) => {
+        if (e.target.checked) on.add(s.id); else on.delete(s.id);
+        const order = sets.map((x) => x.id).filter((id) => on.has(id));
+        const r = await call('setChat', { sets: order });
+        if (done(r, '이 채팅의 묶음을 저장했습니다.')) data.chatSets = r.chatSets;
+        render();
+      } });
+      const used = s.components.filter((k) => k.enabled).length;
+      const g = s.guides.filter((x) => x.enabled).length;
+      sec.append(el('label', { class: 'dmt-block' }, [cb, el('span', {}, [document.createTextNode(s.name), el('small', { text: `  컴포넌트 ${used} · 지침 ${g}` })])]));
+    }
+    // 켠 묶음끼리 같은 태그가 있으면 알림(앞 묶음 것을 씀)
+    const seen = new Map(); const dup = [];
+    for (const s of sets.filter((x) => on.has(x.id))) for (const k of s.components.filter((x) => x.enabled)) {
+      const t = k.tag.toLowerCase();
+      if (seen.has(t)) dup.push(`${k.tag}(${seen.get(t)} · ${s.name})`); else seen.set(t, s.name);
+    }
+    if (dup.length) sec.append(el('div', { class: 'dmt-warn', text: `같은 태그가 두 묶음에 있습니다: ${dup.join(', ')}. 화면에는 위쪽 묶음 것으로 그리고, 형식 줄은 둘 다 들어갑니다.` }));
+    const keep = el('input', { type: 'number', min: 0, max: 50, value: String(data.ledgerKeep ?? 5), style: 'width:70px' });
+    sec.append(el('div', { class: 'dmt-row' }, [
+      el('span', { class: 'dmt-muted', text: '기록장은 최근' }), keep, el('span', { class: 'dmt-muted', text: '개 응답 것만 프롬프트에' }),
+      btn('저장', async () => {
+        const r = await call('setLedgerKeep', { keep: keep.value });
+        if (done(r, `기록장은 최근 ${r.ledgerKeep}개 응답 것만 프롬프트에 남깁니다.`)) data.ledgerKeep = r.ledgerKeep;
+        render();
+      }),
+    ]), el('div', { class: 'dmt-muted', text: '프롬프트에는 형식 줄과 지침만 들어갑니다. JSX 코드는 화면에서 태그를 그릴 때만 씁니다. 그보다 오래된 기록장 태그는 프롬프트에서만 빠지고, 저장된 메시지는 그대로입니다.' }));
+    root.append(sec);
+  }
+
+  // 묶음 ------------------------------------------------------------------------
+  function renderSets() {
+    const sets = data.sets || [];
+    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '묶음 (JSX + 지침)' }),
+      el('div', { class: 'dmt-muted', text: '한 묶음에 기록장·카드 JSX와 지침 여러 개를 함께 둡니다. JSX는 묶음 안에 직접 붙여 넣거나, 「JSX 보관함」의 것을 연결합니다.' })]);
+    for (const s of sets) {
+      sec.append(el('div', { class: 'dmt-item' }, [
+        el('b', { text: s.name }),
+        el('span', { class: 'dmt-muted dmt-grow', text: `${s.components.map((k) => k.tag).join(' · ') || '컴포넌트 없음'} / 지침 ${s.guides.length}` }),
+        btn('열기', async () => {
+          if (setDraft && !(await leaveSetDraft())) return;
+          setDraft = clone({ id: s.id, name: s.name, header: s.header, components: s.components.map((k) => ({ id: k.id, tag: k.tag, kind: k.kind, source: k.source, code: k.source === 'link' ? '' : k.code, jsxId: k.jsxId || '', formatLine: k.rawFormat || '', enabled: k.enabled })), guides: s.guides });
+          setOrig = JSON.stringify(setDraft); openItem = ''; render();
+        }),
+        btn('내보내기', async () => {
+          const r = await call('exportSet', { id: s.id });
+          if (!r.ok) { done(r); render(); return; }
+          download(`${safeFile(s.name)}.dramaturg.json`, JSON.stringify(r.file, null, 2));
+          done(r, `「${s.name}」을 파일로 내보냈습니다(연결된 JSX 포함).`); render();
+        }),
+        btn('지우기', async () => {
+          if (!(await confirmBox(`「${s.name}」 지우기`, '묶음을 지웁니다. 보관함의 JSX는 남습니다. 이 묶음을 쓰던 채팅에서도 빠집니다.'))) return;
+          const r = await call('deleteSet', { id: s.id });
+          if (done(r, `「${s.name}」을 지웠습니다.`)) { Object.assign(data, { sets: r.sets, jsxList: r.jsxList }); data.chatSets = (data.chatSets || []).filter((id) => id !== s.id); if (setDraft?.id === s.id) setDraft = null; await refreshComponents(); }
+          render();
+        }),
+      ]));
+    }
+    if (!setDraft) {
+      sec.append(el('div', { class: 'dmt-row' }, [
+        btn('새 묶음', () => { setDraft = { name: '', header: true, components: [], guides: [] }; setOrig = JSON.stringify(setDraft); openItem = ''; render(); }, { primary: true }),
+        btn('파일에서 가져오기', async () => {
+          try {
+            const f = await pickText(['.json', 'application/json']);
+            if (!f) return;
+            const r = await call('importSet', { file: JSON.parse(f.text) });
+            if (done(r, `「${r.set?.name}」을 가져왔습니다.`)) { Object.assign(data, { sets: r.sets, jsxList: r.jsxList }); await refreshComponents(); }
+          } catch (e) { status = { text: `가져오지 못했습니다: ${e?.message || e}`, error: true }; }
+          render();
+        }),
+      ]));
+    } else sec.append(renderSetEditor());
+    root.append(sec);
+  }
+
+  async function leaveSetDraft() {
+    if (!setDraft || JSON.stringify(setDraft) === setOrig) return true;
+    return confirmBox('고친 내용 버리기', '저장하지 않은 묶음 내용이 있습니다. 버리고 닫을까요?');
+  }
+
+  function renderSetEditor() {
+    const d = setDraft;
+    const box = el('div', { class: 'dmt-sec' });
+    const saveBtn = btn('저장', async () => {
+      const r = await call('saveSet', { set: d });
+      if (done(r, `「${r.set?.name}」 묶음을 저장했습니다.`)) {
+        Object.assign(data, { sets: r.sets, jsxList: r.jsxList });
+        setDraft = null; cmpPreviewOff?.(); cmpPreviewOff = null;
+        await refreshComponents();
+      }
+      render();
+    }, { primary: true });
+    const dirty = () => { saveBtn.disabled = JSON.stringify(d) === setOrig; };
+    const move = (arr, i, dir) => { const j = i + dir; if (j < 0 || j >= arr.length) return; [arr[i], arr[j]] = [arr[j], arr[i]]; render(); };
+
+    box.append(
+      el('div', { class: 'dmt-label', text: d.id ? '묶음 고치기' : '새 묶음' }),
+      el('input', { type: 'text', value: d.name, placeholder: '묶음 이름 (예: 세계 이름)', oninput: (e) => { d.name = e.target.value; dirty(); } }),
+      el('label', { class: 'dmt-block' }, [el('input', { type: 'checkbox', checked: d.header !== false, onchange: (e) => { d.header = e.target.checked; dirty(); } }),
+        el('span', { text: '자동 머리말: 컴포넌트마다 「기록장 = 응답 끝에 하나 / 카드 = 장면이 부를 때만」을 붙임. 위치를 지침에서 따로 정하면 끄세요.' })]),
+      el('div', { class: 'dmt-warn', text: '직접 쓰거나 믿는 코드만 넣으세요. JSX는 앱 화면 안에서 이 확장의 권한으로 실행됩니다.' }),
+    );
+
+    // 컴포넌트
+    box.append(el('div', { class: 'dmt-label', text: `컴포넌트 ${d.components.length}` }));
+    d.components.forEach((k, i) => {
+      const v = compView(k);
+      const open = openItem === `k${i}`;
+      const kind = el('select', { onchange: (e) => { k.kind = e.target.value; dirty(); } }, [
+        el('option', { value: 'ledger', text: '기록장', selected: k.kind !== 'card' }), el('option', { value: 'card', text: '카드', selected: k.kind === 'card' })]);
+      const row = el('div', { class: 'dmt-item' }, [
+        el('input', { type: 'checkbox', checked: k.enabled !== false, title: '사용', onchange: (e) => { k.enabled = e.target.checked; dirty(); } }),
+        el('b', { text: v.tag || '(태그 없음)' }), kind,
+        el('span', { class: 'dmt-muted dmt-grow', text: k.source === 'link' ? `보관함: ${libJsx(k.jsxId)?.name || '없음!'}` : `직접 · ${k.code.length}자` }),
+        btn(open ? '접기' : '펼치기', () => { openItem = open ? '' : `k${i}`; render(); }),
+        btn('↑', () => move(d.components, i, -1)), btn('↓', () => move(d.components, i, 1)),
+        btn('빼기', () => { d.components.splice(i, 1); openItem = ''; render(); }),
+      ]);
+      box.append(row);
+      if (!open) return;
+      const det = el('div', { class: 'dmt-sec' });
+      const src = el('select', { onchange: (e) => {
+        const val = e.target.value;
+        if (val === 'inline') { if (k.source === 'link') { const j = libJsx(k.jsxId); k.code = j?.code || ''; k.tag = j?.tag || k.tag; } k.source = 'inline'; k.jsxId = ''; }
+        else { k.source = 'link'; k.jsxId = val; }
+        render();
+      } }, [el('option', { value: 'inline', text: '묶음 안에 직접 붙여 넣기', selected: k.source !== 'link' }),
+        ...(data.jsxList || []).map((j) => el('option', { value: j.id, text: `보관함: ${j.name} <${j.tag}>`, selected: k.source === 'link' && k.jsxId === j.id }))]);
+      det.append(el('div', { class: 'dmt-label', text: 'JSX' }), src);
+      const fline = el('textarea', { class: 'dmt-short', value: k.formatLine || '', placeholder: `비워 두면 코드에서 자동: ${v.auto}`, oninput: (e) => { k.formatLine = e.target.value; dirty(); } });
+      if (k.source !== 'link') {
+        const tag = el('input', { type: 'text', value: k.tag, placeholder: '태그 이름 (코드의 함수 이름)', oninput: (e) => { k.tag = e.target.value.trim(); dirty(); } });
+        const code = el('textarea', { class: 'dmt-code', value: k.code, placeholder: 'function 태그이름(props = {}) { … } 를 그대로 붙여 넣기', oninput: (e) => {
+          k.code = e.target.value;
+          if (!k.tag) { k.tag = fnName(k.code); tag.value = k.tag; }
+          fline.placeholder = `비워 두면 코드에서 자동: ${compView(k).auto}`;
+          dirty();
+        } });
+        det.append(el('div', { class: 'dmt-label', text: '태그 이름 (영문)' }), tag, el('div', { class: 'dmt-label', text: '코드' }), code);
+      } else det.append(el('div', { class: 'dmt-muted', text: '보관함의 코드를 씁니다. 보관함에서 고치면 이 묶음에도 바로 반영됩니다.' }));
+      const pv = previewBox(() => ({ ...compView(k), formatLine: k.formatLine }));
+      det.append(
+        el('div', { class: 'dmt-label', text: '형식 줄 (프롬프트에 들어감)' }), fline,
+        el('div', { class: 'dmt-row' }, [btn('자동으로 되돌리기', () => { k.formatLine = ''; fline.value = ''; dirty(); }), btn('미리 보기', pv.run)]),
+        pv.box,
+      );
+      box.append(det);
+    });
+    box.append(el('div', { class: 'dmt-row' }, [
+      btn('컴포넌트 추가 (직접)', () => { d.components.push({ tag: '', kind: 'card', source: 'inline', code: '', jsxId: '', formatLine: '', enabled: true }); openItem = `k${d.components.length - 1}`; render(); }),
+      ...((data.jsxList || []).length ? [btn('보관함에서 연결', () => { const j = data.jsxList[0]; d.components.push({ tag: j.tag, kind: 'card', source: 'link', code: '', jsxId: j.id, formatLine: '', enabled: true }); openItem = `k${d.components.length - 1}`; render(); })] : []),
+    ]));
+
+    // 지침
+    box.append(el('div', { class: 'dmt-label', text: `지침 ${d.guides.length} (사용 체크한 것만, 순서대로 들어감)` }));
+    d.guides.forEach((g, i) => {
+      const open = openItem === `g${i}`;
+      box.append(el('div', { class: 'dmt-item' }, [
+        el('input', { type: 'checkbox', checked: g.enabled !== false, title: '사용', onchange: (e) => { g.enabled = e.target.checked; dirty(); } }),
+        el('input', { type: 'text', value: g.name, class: 'dmt-grow', placeholder: '지침 이름', oninput: (e) => { g.name = e.target.value; dirty(); } }),
+        el('span', { class: 'dmt-muted', text: `${g.text.length}자` }),
+        btn(open ? '접기' : '펼치기', () => { openItem = open ? '' : `g${i}`; render(); }),
+        btn('↑', () => move(d.guides, i, -1)), btn('↓', () => move(d.guides, i, 1)),
+        btn('파일로', () => download(`${safeFile(g.name || '지침')}.md`, g.text, 'text/markdown')),
+        btn('빼기', () => { d.guides.splice(i, 1); openItem = ''; render(); }),
+      ]));
+      if (open) box.append(el('textarea', { value: g.text, placeholder: '칸마다 무엇을 어떻게 쓰는지. 영문 권장, 값은 한국어.', oninput: (e) => { g.text = e.target.value; dirty(); } }));
+    });
+    const others = (data.sets || []).filter((s) => s.id !== d.id).flatMap((s) => s.guides.map((g) => ({ s, g })));
+    const copySel = others.length ? el('select', { onchange: (e) => {
+      const o = others[Number(e.target.value)];
+      if (o) { d.guides.push({ name: o.g.name, text: o.g.text, enabled: true }); openItem = ''; render(); }
+    } }, [el('option', { value: '', text: '다른 묶음의 지침 복사…', selected: true }), ...others.map((o, i) => el('option', { value: String(i), text: `${o.s.name} · ${o.g.name}` }))]) : null;
+    box.append(el('div', { class: 'dmt-row' }, [
+      btn('지침 추가', () => { d.guides.push({ name: '', text: '', enabled: true }); openItem = `g${d.guides.length - 1}`; render(); }),
+      btn('파일에서 불러오기', async () => {
+        try {
+          const f = await pickText(['.md', '.txt', 'text/plain', 'text/markdown']);
+          if (f) { d.guides.push({ name: f.name.replace(/\.[^.]+$/, ''), text: f.text, enabled: true }); openItem = `g${d.guides.length - 1}`; }
+        } catch (e) { status = { text: `불러오지 못했습니다: ${e?.message || e}`, error: true }; }
+        render();
+      }),
+      copySel,
+    ]));
+
+    box.append(el('div', { class: 'dmt-row' }, [saveBtn, btn('닫기', async () => {
+      if (!(await leaveSetDraft())) return;
+      setDraft = null; cmpPreviewOff?.(); cmpPreviewOff = null; render();
+    })]));
+    dirty();
+    return box;
+  }
+
+  // JSX 보관함 --------------------------------------------------------------------
+  function renderLibrary() {
+    const list = data.jsxList || [];
+    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: 'JSX 보관함' }),
+      el('div', { class: 'dmt-muted', text: '여러 묶음이 함께 쓰는 JSX를 따로 둡니다. 여기서 고치면 연결된 묶음 모두에 반영됩니다.' })]);
+    for (const j of list) {
+      sec.append(el('div', { class: 'dmt-item' }, [
+        el('b', { text: j.name }), el('span', { class: 'dmt-muted dmt-grow', text: `<${j.tag}> · ${j.code.length}자 · ${j.usedBy.length ? `쓰는 묶음: ${j.usedBy.join(', ')}` : '쓰는 묶음 없음'}` }),
+        btn('고치기', () => { jsxDraft = clone(j); jsxOrig = JSON.stringify(jsxDraft); render(); }),
+        btn('지우기', async () => {
+          if (!(await confirmBox(`「${j.name}」 지우기`, '보관함에서 지웁니다. 되돌릴 수 없습니다.'))) return;
+          const r = await call('deleteJsx', { id: j.id });
+          if (done(r, `「${j.name}」을 지웠습니다.`)) Object.assign(data, { sets: r.sets, jsxList: r.jsxList });
+          render();
+        }),
+      ]));
+    }
+    if (!jsxDraft) sec.append(el('div', { class: 'dmt-row' }, [btn('새 JSX', () => { jsxDraft = { name: '', tag: '', code: '' }; jsxOrig = JSON.stringify(jsxDraft); render(); })]));
+    else {
+      const d = jsxDraft;
+      const saveBtn = btn('저장', async () => {
+        const r = await call('saveJsx', { jsx: d });
+        if (done(r, `「${r.jsx?.name}」을 보관함에 저장했습니다.`)) { Object.assign(data, { sets: r.sets, jsxList: r.jsxList }); jsxDraft = null; await refreshComponents(); }
+        render();
+      }, { primary: true });
+      const dirty = () => { saveBtn.disabled = JSON.stringify(d) === jsxOrig; };
+      const tag = el('input', { type: 'text', value: d.tag, placeholder: '태그 이름 (코드의 함수 이름)', oninput: (e) => { d.tag = e.target.value.trim(); dirty(); } });
+      const name = el('input', { type: 'text', value: d.name, placeholder: '보관함 이름 (예: StatusPanel v2, 비우면 태그 이름)', oninput: (e) => { d.name = e.target.value; dirty(); } });
+      const pv = previewBox(() => ({ tag: d.tag, code: d.code, formatLine: '' }));
+      sec.append(el('div', { class: 'dmt-sec' }, [
+        el('div', { class: 'dmt-warn', text: '직접 쓰거나 믿는 코드만 넣으세요. JSX는 앱 화면 안에서 이 확장의 권한으로 실행됩니다.' }),
+        el('div', { class: 'dmt-label', text: '이름' }), name,
+        el('div', { class: 'dmt-label', text: '태그 이름 (영문)' }), tag,
+        el('div', { class: 'dmt-label', text: '코드' }),
+        el('textarea', { class: 'dmt-code', value: d.code, placeholder: 'function 태그이름(props = {}) { … }', oninput: (e) => { d.code = e.target.value; if (!d.tag) { d.tag = fnName(d.code); tag.value = d.tag; } dirty(); } }),
+        el('div', { class: 'dmt-row' }, [saveBtn, btn('미리 보기', pv.run), btn('닫기', async () => {
+          if (JSON.stringify(d) !== jsxOrig && !(await confirmBox('고친 내용 버리기', '저장하지 않은 내용이 있습니다. 버리고 닫을까요?'))) return;
+          jsxDraft = null; cmpPreviewOff?.(); cmpPreviewOff = null; render();
+        })]),
+        pv.box,
+      ]));
+      dirty();
+    }
+    root.append(sec);
+  }
+
+  function renderFiles() {
+    const files = data.files || [];
+    const sec = el('div', { class: 'dmt-sec' }, [el('h3', { text: '첨부 파일' }),
+      el('div', { class: 'dmt-muted', text: '이미지·JSON 등. 컴포넌트에서 asset("이름")은 주소, data("이름")은 JSON 내용을 돌려줍니다. 프롬프트에는 들어가지 않습니다. 파일마다 4MB까지.' })]);
+    for (const f of files) {
+      sec.append(el('div', { class: 'dmt-item' }, [
+        el('b', { text: f.name }), el('span', { class: 'dmt-muted dmt-grow', text: `${f.mime || '?'} · ${fmtSize(f.size)}` }),
+        btn('지우기', async () => {
+          const r = await call('fileDelete', { name: f.name });
+          if (done(r, `「${f.name}」를 지웠습니다.`)) { fileCache.delete(f.name); await refreshComponents(); }
+          render();
+        }),
+      ]));
+    }
+    sec.append(el('div', { class: 'dmt-row' }, [btn('파일 올리기', async () => {
+      let picked = [];
+      try {
+        if (typeof ctx.uploads?.pickFile === 'function') picked = await ctx.uploads.pickFile({ multiple: true, maxSizeBytes: 4 * 1024 * 1024 });
+      } catch (e) { status = { text: `파일을 고르지 못했습니다: ${e?.message || e}`, error: true }; render(); return; }
+      for (const f of picked || []) {
+        const r = await call('fileUpload', { name: f.name, mime: f.mimeType, b64: bytesToB64(f.bytes) });
+        done(r, `「${f.name}」를 올렸습니다.`);
+        fileCache.delete(f.name);
+      }
+      await refreshComponents();
+      render();
+    })]));
+    root.append(sec);
   }
 
   // 판정 칩 -------------------------------------------------------------------
@@ -246,11 +592,161 @@ export function setup(ctx) {
     if (shadow.__dmtKey === key) draw(r.ok ? r.rolls : []);
   }
 
+  // 컴포넌트 ------------------------------------------------------------------
+  let components = [];      // 그릴 컴포넌트(모든 묶음을 펼친 것) { id, tag, code, updatedAt, setId }
+  let files = [];
+  const tagOffs = new Map(); // 태그 이름(소문자) → 등록 해제 함수
+  const cmpSlots = new Map(); // key → { comp, fullMatch, content }
+  const compiled = new Map(); // `${id}:${updatedAt}` → { Component } | { error }
+  const fileCache = new Map(); // 이름 → Promise<{ url, json }>
+  const mounted = new Map();   // span → 지우는 함수
+  let runtimeP = null;
+  const runtime = () => {
+    if (!runtimeP) {
+      runtimeP = typeof ctx.assets?.loadModule === 'function'
+        ? ctx.assets.loadModule(RUNTIME_PATH)
+        : Promise.reject(new Error('이 루미버스는 확장 파일 불러오기(frontend-assets-v1)를 지원하지 않습니다.'));
+      runtimeP.catch(() => { runtimeP = null; });
+    }
+    return runtimeP;
+  };
+
+  const loadFile = (name) => {
+    if (!fileCache.has(name)) {
+      fileCache.set(name, call('fileGet', { name }).then((r) => {
+        if (!r.ok) throw new Error(r.error);
+        const bytes = b64ToBytes(r.b64);
+        const url = URL.createObjectURL(new Blob([bytes], { type: r.mime || 'application/octet-stream' }));
+        let json;
+        if (/json/i.test(r.mime) || /\.json$/i.test(r.name)) { try { json = JSON.parse(new TextDecoder().decode(bytes)); } catch {} }
+        return { url, json };
+      }));
+    }
+    return fileCache.get(name);
+  };
+  const filesReady = new Map(); // 이름 → { url, json } (불러온 것만)
+  const preloadFiles = async () => {
+    await Promise.all(files.map(async (f) => {
+      if (filesReady.has(f.name)) return;
+      try { filesReady.set(f.name, await loadFile(f.name)); } catch {}
+    }));
+  };
+
+  const sendMessage = async (text) => {
+    const c = ctx.composer;
+    if (!c || typeof c.setText !== 'function') throw new Error('입력창 API(composer-v1)를 쓸 수 없습니다.');
+    c.setText(String(text ?? ''));
+    try {
+      if (typeof c.send !== 'function') throw new Error('보내기 API가 없습니다');
+      await c.send();
+    } catch (e) {
+      throw new Error(`입력창에 넣었습니다. 보내기를 직접 눌러 주세요 (${e?.code || e?.message || e})`);
+    }
+  };
+
+  async function compileComp(comp) {
+    const k = `${comp.id || comp.tag}:${comp.updatedAt}`;
+    if (!compiled.has(k)) {
+      const rt = await runtime();
+      try {
+        const { make } = rt.compile(comp.code, comp.tag);
+        const Component = make({
+          sendMessage: (t) => { sendMessage(t).catch((e) => { status = { text: `보내지 못했습니다: ${e?.message || e}`, error: true }; render(); }); },
+          asset: (name) => filesReady.get(name)?.url || '',
+          data: (name) => filesReady.get(name)?.json,
+        });
+        if (typeof Component !== 'function') throw new Error(`코드 안에 ${comp.tag} 함수가 없습니다.`);
+        compiled.set(k, { Component });
+      } catch (e) { compiled.set(k, { error: e }); }
+    }
+    return { rt: await runtime(), entry: compiled.get(k) };
+  }
+
+  async function renderInto(shadow, comp, props, content) {
+    await preloadFiles();
+    const { rt, entry } = await compileComp(comp);
+    if (entry.error) {
+      shadow.replaceChildren(el('div', { style: 'padding:8px 10px;border:1px solid #d9534f;border-radius:8px;color:#d9534f;font:12px/1.5 system-ui', text: `「${comp.tag}」 컴포넌트 오류: ${entry.error?.message || entry.error}` }));
+      return () => {};
+    }
+    return rt.mount(shadow, { Component: entry.Component, props: { ...props, children: content } });
+  }
+
+  // 묶음 목록 → 그릴 목록. 태그가 겹치면 이 채팅에서 켠 묶음 것을 먼저 쓴다.
+  function applySets(sets) {
+    components = sets.flatMap((x) => x.components.filter((k) => !k.broken && TAG_NAME_RE.test(k.tag))
+      .map((k) => ({ id: `${x.id}:${k.id}`, tag: k.tag, code: k.code, updatedAt: k.updatedAt, setId: x.id })));
+    syncTagInterceptors();
+  }
+  const pickComp = (t) => {
+    const all = components.filter((x) => x.tag.toLowerCase() === t);
+    const order = data?.chatSets || [];
+    const rank = (x) => { const i = order.indexOf(x.setId); return i < 0 ? 1e6 : i; };
+    return all.sort((a, b) => rank(a) - rank(b))[0];
+  };
+
+  function syncTagInterceptors() {
+    const want = new Map(components.map((c) => [c.tag.toLowerCase(), c]));
+    for (const [t, off] of tagOffs) if (!want.has(t)) { try { off(); } catch {} tagOffs.delete(t); }
+    for (const [t, c] of want) {
+      if (tagOffs.has(t)) continue;
+      const off = ctx.messages.registerTagInterceptor({
+        tagName: c.tag,
+        removeFromMessage: true,
+        displaySlot: (p) => {
+          if (!p.chatId || !p.messageId) return null;
+          const comp = pickComp(t);
+          if (!comp) return null;
+          const key = `${CMP_PREFIX}${keyHash(`${comp.id}|${comp.updatedAt}|${p.messageId}|${p.displaySwipeIndex}|${p.fullMatch}`)}`;
+          cmpSlots.set(key, { comp, fullMatch: p.fullMatch, content: p.content });
+          return { key, aspectRatio: 4 };
+        },
+      }, () => {});
+      tagOffs.set(t, off);
+    }
+  }
+
+  async function refreshComponents() {
+    const r = await call('components');
+    if (!r.ok) return;
+    files = r.files || [];
+    for (const name of [...filesReady.keys()]) if (!files.some((f) => f.name === name)) filesReady.delete(name);
+    if (data) { data.sets = r.sets; data.files = files; }
+    applySets(r.sets || []);
+  }
+
+  async function mountCmp(span) {
+    const key = span.getAttribute('data-spindle-tag-display-key');
+    const info = cmpSlots.get(key);
+    if (!info) return;
+    const shadow = span.shadowRoot ?? span.attachShadow({ mode: 'open' });
+    if (shadow.__dmtKey === key) return;
+    shadow.__dmtKey = key;
+    // 표시 칸은 비율이 고정이라, 내용 높이를 따르도록 푼다(원문 속성이 그대로면 앱이 되돌리지 않음).
+    span.style.aspectRatio = 'auto';
+    span.style.height = 'auto';
+    mounted.get(span)?.();
+    shadow.replaceChildren();
+    const props = parseTag(info.fullMatch, info.comp.tag) || {};
+    try {
+      const off = await renderInto(shadow, info.comp, props, info.content);
+      if (shadow.__dmtKey === key) mounted.set(span, off); else off();
+    } catch (e) {
+      shadow.replaceChildren(el('div', { style: 'padding:8px 10px;border:1px solid #d9534f;border-radius:8px;color:#d9534f;font:12px/1.5 system-ui', text: `「${info.comp.tag}」를 그리지 못했습니다: ${e?.message || e}` }));
+    }
+  }
+
   const scan = () => {
     for (const span of document.querySelectorAll(`span[data-spindle-tag-display][data-spindle-tag-display-key^="${KEY_PREFIX}"]`)) {
       if (span.shadowRoot?.__dmtKey === span.getAttribute('data-spindle-tag-display-key')) continue;
       mount(span).catch(() => {});
     }
+    for (const span of document.querySelectorAll(`span[data-spindle-tag-display][data-spindle-tag-display-key^="${CMP_PREFIX}"]`)) {
+      if (span.shadowRoot?.__dmtKey === span.getAttribute('data-spindle-tag-display-key')) continue;
+      mountCmp(span).catch(() => {});
+    }
+    // 화면에서 사라진 컴포넌트는 React를 내린다.
+    for (const [span, off] of mounted) if (!span.isConnected) { try { off(); } catch {} mounted.delete(span); }
   };
   let scanQueued = false;
   const observer = new MutationObserver(() => {
@@ -273,10 +769,15 @@ export function setup(ctx) {
 
   render();
   if (chatId) load();
+  refreshComponents().then(scan).catch(() => {});
 
   return () => {
     observer.disconnect();
     offTag?.(); offBackend?.(); offSwitch?.(); offGen?.();
+    for (const off of tagOffs.values()) { try { off(); } catch {} }
+    for (const off of mounted.values()) { try { off(); } catch {} }
+    cmpPreviewOff?.();
+    for (const p of fileCache.values()) p.then((f) => URL.revokeObjectURL(f.url)).catch(() => {});
     removeStyle?.();
   };
 }
