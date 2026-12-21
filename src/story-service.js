@@ -1,10 +1,9 @@
-import { normStory, activeCast, activeBooks, storyPrompt, linkPrompt, parseLoreKeys, wiPlan, cardSheet, sheetEntry, digestMessages, parseDigest, classifyMessages, parseClassify, bookKeys, mergeKeys, prefixKey, makeKey, bookTags, BOOK_TAG_KEY, LORE_TAG } from './story.js';
+import { STORY_ID_RE, normStory, activeCast, activeBooks, storyPrompt, linkPrompt, parseLoreKeys, wiPlan, cardSheet, sheetEntry, digestMessages, parseDigest, classifyMessages, parseClassify, bookKeys, mergeKeys, prefixKey, makeKey, bookTags, BOOK_TAG_KEY, LORE_TAG } from './story.js';
 
 // 드라마투르그 · 이야기 구성 백엔드(0.6.0).
 // host: { getStory(chatId,user), putStory(chatId,user,story), callModel(messages,user,maxTokens) }
 // 고치는 것: 채팅 로어북 목록(드라마투르그가 붙인 것만 떼고 붙임), 로어북 정보의 세계 태그,
 //           로어북 항목의 반응 키워드(C_/L_/I_ 하나를 더하기만 하고, 붙인 것은 기록해 「떼기」로 되돌림)
-const ID_RE = /^[\w-]{1,128}$/;
 const CLASSIFY_BATCH = 120;
 
 export function createStory(api, host) {
@@ -30,7 +29,7 @@ export function createStory(api, host) {
     return out;
   }
   const allCards = (user) => cached(`${user}:cards`, 30000, async () => (await pages((limit, offset) => api.characters.list({ limit, offset, userId: user })))
-    .map((c) => ({ id: c.id, name: c.name || '', tags: Array.isArray(c.tags) ? c.tags : [], books: Array.isArray(c.extensions?.world_book_ids) ? c.extensions.world_book_ids.filter((x) => ID_RE.test(x)) : [] })));
+    .map((c) => ({ id: c.id, name: c.name || '', tags: Array.isArray(c.tags) ? c.tags : [], books: Array.isArray(c.extensions?.world_book_ids) ? c.extensions.world_book_ids.filter((x) => STORY_ID_RE.test(x)) : [] })));
   const allBooks = (user) => cached(`${user}:books`, 30000, async () => (await pages((limit, offset) => api.world_books.list({ limit, offset, userId: user })))
     .map((b) => ({ id: b.id, name: b.name || '', tags: bookTags(b) })));
   const entriesOf = (bookId, user) => cached(`${user}:e:${bookId}`, 30000, async () => {
@@ -80,6 +79,11 @@ export function createStory(api, host) {
     return { ...st, attached };
   }
 
+  // 구성을 저장할 때마다 채팅 로어북도 맞춘다(「저장」을 따로 안 눌러도 붙고 떨어지게).
+  async function commit(chatId, st, user) {
+    const synced = await syncChatBooks(chatId, normStory(st), user);
+    await host.putStory(chatId, user, normStory(synced));
+  }
   async function perBookKeys(st, user) {
     const out = {};
     for (const b of st.books) out[b.id] = bookKeys(await entriesOf(b.id, user));
@@ -94,13 +98,12 @@ export function createStory(api, host) {
   async function save(chatId, raw, user) {
     const cur = await host.getStory(chatId, user);
     let st = normStory({ ...cur, ...raw, attached: cur.attached, keyed: cur.keyed });
-    st = await syncChatBooks(chatId, st, user);
-    await host.putStory(chatId, user, st);
+    await commit(chatId, st, user);
     return view(chatId, user);
   }
 
   async function tagBook(bookId, tag, on, user) {
-    if (!ID_RE.test(bookId) || !String(tag || '').trim()) throw new Error('로어북과 세계 태그를 골라 주세요.');
+    if (!STORY_ID_RE.test(bookId) || !String(tag || '').trim()) throw new Error('로어북과 세계 태그를 골라 주세요.');
     const b = await api.world_books.get(bookId, user);
     if (!b) throw new Error('로어북을 찾지 못했습니다.');
     const tags = new Set(bookTags(b));
@@ -157,7 +160,7 @@ export function createStory(api, host) {
       st = { ...st, keyed };
     }
     st = normStory(st);
-    await host.putStory(chatId, user, st);
+    await commit(chatId, st, user);
     return { ...(await view(chatId, user)), report };
   }
 
@@ -174,7 +177,7 @@ export function createStory(api, host) {
       } catch { keep.push(k); }
       drop(`${user}:e:${k.bookId}`);
     }
-    await host.putStory(chatId, user, normStory({ ...st, keyed: keep }));
+    await commit(chatId, normStory({ ...st, keyed: keep }), user);
     return { ...(await view(chatId, user)), removed: done.length };
   }
 
@@ -190,7 +193,7 @@ export function createStory(api, host) {
     const st = await host.getStory(chatId, user);
     const keyed = st.keyed.filter((k) => k.entryId !== entryId);
     if (key) keyed.push({ entryId, bookId, key });
-    await host.putStory(chatId, user, normStory({ ...st, keyed }));
+    await commit(chatId, normStory({ ...st, keyed }), user);
     drop(`${user}:e:${bookId}`);
     return view(chatId, user);
   }
@@ -204,7 +207,7 @@ export function createStory(api, host) {
     if (!st.on || !saved?.id) return;
     if (saved.type === 'card') {
       if (st.cast.some((c) => c.charId === saved.id)) return;
-      await host.putStory(chatId, user, normStory({ ...st, cast: [...st.cast, { charId: saved.id, name: saved.name, extra: true }] }));
+      await commit(chatId, normStory({ ...st, cast: [...st.cast, { charId: saved.id, name: saved.name, extra: true }] }), user);
       drop(`${user}:cards`);
       return;
     }
@@ -217,9 +220,8 @@ export function createStory(api, host) {
         let name = '';
         try { name = (await api.world_books.get(saved.bookId, user))?.name || ''; } catch {}
         next = { ...next, books: [...st.books, { id: saved.bookId, name, extra: true }] };
-        next = await syncChatBooks(chatId, normStory(next), user);
       }
-      await host.putStory(chatId, user, normStory(next));
+      await commit(chatId, next, user);
       drop(`${user}:e:${saved.bookId}`);
     }
   }
@@ -236,7 +238,7 @@ export function createStory(api, host) {
   async function worldInfo(ctx) {
     try {
       const chatId = ctx?.chatId, user = ctx?.userId;
-      if (!ID_RE.test(chatId || '') || typeof user !== 'string' || !user) return undefined;
+      if (!STORY_ID_RE.test(chatId || '') || typeof user !== 'string' || !user) return undefined;
       const st = await host.getStory(chatId, user);
       if (!st.on) return undefined;
       const msgs = Array.isArray(ctx.messages) ? ctx.messages : [];
@@ -264,7 +266,7 @@ export function createStory(api, host) {
 
   async function run(payload, user) {
     const chatId = payload.chatId;
-    const needChat = () => { if (!ID_RE.test(chatId || '')) throw new Error('채팅을 먼저 열어 주세요.'); };
+    const needChat = () => { if (!STORY_ID_RE.test(chatId || '')) throw new Error('채팅을 먼저 열어 주세요.'); };
     switch (payload.type) {
       case 'storyLoad': { needChat(); const v = await view(chatId, user); return { ...v, scan: await scan(v.story.tag, user) }; }
       case 'storyScan': {
@@ -272,17 +274,17 @@ export function createStory(api, host) {
         const found = await scan(String(payload.tag || ''), user);
         if (!payload.apply) return { scan: found };
         const st = mergeScan({ ...(await host.getStory(chatId, user)), tag: String(payload.tag || '') }, found);
-        await host.putStory(chatId, user, st);
+        await commit(chatId, st, user);
         return { ...(await view(chatId, user)), scan: found };
       }
       case 'storySave': { needChat(); return save(chatId, payload.story || {}, user); }
-      case 'storyTagBook': { const r = await tagBook(payload.bookId, payload.tag, payload.on !== false, user); return { ...r, ...(ID_RE.test(chatId || '') ? { scan: await scan(String(payload.tag || ''), user) } : {}) }; }
+      case 'storyTagBook': { const r = await tagBook(payload.bookId, payload.tag, payload.on !== false, user); return { ...r, ...(STORY_ID_RE.test(chatId || '') ? { scan: await scan(String(payload.tag || ''), user) } : {}) }; }
       case 'storyDigest': { needChat(); return digest(chatId, { ids: Array.isArray(payload.ids) ? payload.ids : null, books: payload.books !== false }, user); }
       case 'storyUnkey': { needChat(); return unkey(chatId, payload.bookId || null, user); }
       case 'storyEntries': { return { entries: await bookEntries(payload.bookId, user) }; }
       case 'storySetKey': { needChat(); return setEntryKey(chatId, payload, user); }
       case 'storyCard': {
-        if (!ID_RE.test(payload.charId || '')) throw new Error('카드를 골라 주세요.');
+        if (!STORY_ID_RE.test(payload.charId || '')) throw new Error('카드를 골라 주세요.');
         const c = await cardOf(payload.charId, user);
         if (!c) throw new Error('카드를 찾지 못했습니다.');
         return { card: { name: c.name || '', description: c.description || '', personality: c.personality || '', scenario: c.scenario || '', system_prompt: c.system_prompt || '' } };

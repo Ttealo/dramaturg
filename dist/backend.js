@@ -1447,6 +1447,535 @@ export function createStudio(api, host = {}) {
   return { run };
 }
 
+// 드라마투르그 · 이야기 구성(0.6.0). 순수 함수만 둔다(모델·저장 없음).
+// 나레이터(스토리·문체) + 출연진(카드마다 압축 블록, 키워드 C_이름) + 세계 로어북(항목 키워드 C_/L_/I_)
+// 응답 끝 <lore keys="C_서진|L_대기실"></lore>로 다음 턴에 쓸 카드·항목을 부른다.
+
+export const LORE_TAG = 'lore';
+export const KINDS = { C: '인물', L: '장소', I: '정보' };
+export const KEY_RE = /^([CLI])_([^\s|;"<>]{1,40})$/;
+export const STORY_MAX = { story: 6000, style: 4000, block: 1200, rel: 3000, cast: 60, books: 40, keyed: 3000 };
+export const LINK_DEFAULT = 5;
+export const STORY_ID_RE = /^[\w-]{1,128}$/;
+const sStr = (v, n) => String(v ?? '').slice(0, n);
+const sTrim = (v, n) => String(v ?? '').trim().slice(0, n);
+
+// 이름 → 키워드 이름(공백 빼고 키워드에 못 쓰는 글자 뺌)
+export const keyName = (name) => String(name || '').replace(/[\s|;"<>]+/g, '').slice(0, 40);
+export const makeKey = (kind, name) => (KINDS[kind] && keyName(name) ? `${kind}_${keyName(name)}` : '');
+export const prefixKey = (keys) => (Array.isArray(keys) ? keys : []).map((k) => String(k || '').trim()).find((k) => KEY_RE.test(k)) || '';
+
+export function normStory(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const n = r.narrator && typeof r.narrator === 'object' ? r.narrator : {};
+  const seenC = new Set();
+  const cast = (Array.isArray(r.cast) ? r.cast : []).filter((c) => STORY_ID_RE.test(c?.charId || '') && !seenC.has(c.charId) && seenC.add(c.charId)).slice(0, STORY_MAX.cast).map((c) => {
+    const name = sTrim(c.name, 80);
+    const key = KEY_RE.test(c.key || '') && c.key.startsWith('C_') ? c.key : makeKey('C', name);
+    return { charId: c.charId, name, key, off: c.off === true, core: c.core === true, extra: c.extra === true, block: sStr(c.block, STORY_MAX.block).trim(), at: Number(c.at) || 0 };
+  });
+  const seenB = new Set();
+  const books = (Array.isArray(r.books) ? r.books : []).filter((b) => STORY_ID_RE.test(b?.id || '') && !seenB.has(b.id) && seenB.add(b.id)).slice(0, STORY_MAX.books)
+    .map((b) => ({ id: b.id, name: sTrim(b.name, 120), off: b.off === true, extra: b.extra === true }));
+  const keyed = (Array.isArray(r.keyed) ? r.keyed : []).filter((k) => STORY_ID_RE.test(k?.entryId || '') && STORY_ID_RE.test(k?.bookId || '') && KEY_RE.test(k?.key || '')).slice(-STORY_MAX.keyed)
+    .map((k) => ({ entryId: k.entryId, bookId: k.bookId, key: k.key }));
+  const link = Math.round(Number(r.link));
+  return {
+    on: r.on === true,
+    tag: sTrim(r.tag, 60),
+    narrator: {
+      charId: STORY_ID_RE.test(n.charId || '') ? n.charId : '',
+      story: sStr(n.story, STORY_MAX.story),
+      style: sStr(n.style, STORY_MAX.style),
+      presetStyle: n.presetStyle === true,
+    },
+    cast,
+    rel: sStr(r.rel, STORY_MAX.rel),
+    books,
+    attached: (Array.isArray(r.attached) ? r.attached : []).filter((x) => STORY_ID_RE.test(x)).slice(0, STORY_MAX.books * 2),
+    keyed,
+    link: Number.isFinite(link) && link >= 1 && link <= 12 ? link : LINK_DEFAULT,
+  };
+}
+
+export const activeCast = (st) => st.cast.filter((c) => !c.off && c.charId !== st.narrator.charId);
+export const activeBooks = (st) => st.books.filter((b) => !b.off);
+
+// 「드라마투르그 · 이야기」: 첫 대화 기록 앞에 들어간다. 구성을 고칠 때만 바뀐다.
+export function storyPrompt(st) {
+  if (!st?.on) return '';
+  const parts = [];
+  const story = st.narrator.story.trim();
+  if (story) parts.push(`<story>\n${story}\n</story>`);
+  const style = st.narrator.style.trim();
+  if (style && !st.narrator.presetStyle) parts.push(`<style>\n${style}\n</style>`);
+  const cast = activeCast(st);
+  const block = (c) => (c.block || `- ${c.name}`).split('\n').map((l) => l.trimEnd()).filter(Boolean).join('\n');
+  const core = cast.filter((c) => c.core).map(block);
+  const rest = cast.filter((c) => !c.core).map(block);
+  const rel = st.rel.trim();
+  if (core.length || rest.length || rel) {
+    const ch = ['# CAST', 'Each name below has a full sheet under the key C_name; call it through the lore tag when that person will matter.'];
+    if (core.length) ch.push('', '## Core', ...core);
+    if (rest.length) ch.push('', ...(core.length ? ['## Cast'] : []), ...rest);
+    if (rel) ch.push('', '# Relationship', rel);
+    parts.push(`<characters>\n${ch.join('\n')}\n</characters>`);
+  }
+  return parts.join('\n\n');
+}
+
+// 「드라마투르그 · 연결」: 응답 끝 lore 태그 규칙 + 쓸 수 있는 키워드 목록.
+// keys = { C: [], L: [], I: [] }
+export function linkPrompt(keys, max = LINK_DEFAULT) {
+  const lists = Object.keys(KINDS).map((k) => [k, [...new Set((keys?.[k] || []).filter((x) => KEY_RE.test(x)))]]).filter(([, l]) => l.length);
+  if (!lists.length) return '';
+  return [
+    '# Lore links (dramaturg)',
+    `End every response with exactly one <${LORE_TAG} keys=""></${LORE_TAG}> tag, after everything else. keys = up to ${max} keys, | separated, chosen only from the lists below: what the next response will most likely need, first the people present or about to enter, then the places and information involved. Never invent a key; leave it empty when nothing fits. The app uses these keys to load full sheets for the next response.`,
+    ...lists.map(([k, l]) => `${k}_ (${{ C: 'people', L: 'places', I: 'information' }[k]}): ${l.join(', ')}`),
+  ].join('\n');
+}
+
+// 글 속 마지막 lore 태그의 키워드
+export function parseLoreKeys(text) {
+  const src = String(text || '');
+  const re = new RegExp(`<${LORE_TAG}\\b[^>]*?\\bkeys\\s*=\\s*("([^"]*)"|'([^']*)')`, 'gi');
+  let m, last = null;
+  while ((m = re.exec(src))) last = m[2] ?? m[3] ?? '';
+  if (last == null) return [];
+  return [...new Set(last.split(/[|,]/).map((x) => x.trim()).filter((x) => KEY_RE.test(x)))].slice(0, 12);
+}
+
+// 로어북 가로채기 계획: 고른 로어북의 C_/L_/I_ 항목은 키워드가 불렸을 때만 켠다. 「항상 켜짐」·키워드 없는 항목은 그대로.
+export function wiPlan(entries, bookIds, keys) {
+  const books = new Set(bookIds || []);
+  const want = new Set(keys || []);
+  const forced = [], disabled = [];
+  for (const e of entries || []) {
+    if (!e || !books.has(e.world_book_id) || e.disabled || e.constant) continue;
+    const ks = (e.key || []).map((k) => String(k || '').trim()).filter((k) => KEY_RE.test(k));
+    if (!ks.length) continue;
+    if (ks.some((k) => want.has(k))) forced.push(e.id); else disabled.push(e.id);
+  }
+  return { forced, disabled };
+}
+
+// 카드 원본 → 이번 생성 전용 로어북 항목 내용
+export function cardSheet(card) {
+  const parts = [`[${card?.name || ''} — full sheet]`];
+  for (const [label, v] of [['Description', card?.description], ['Personality', card?.personality], ['Scenario', card?.scenario]]) {
+    const t = String(v || '').trim();
+    if (t) parts.push(`${label}:\n${t}`);
+  }
+  return parts.join('\n\n').slice(0, 12000);
+}
+
+// 이번 생성 전용 항목(앱의 항목 꼴을 모두 채운다)
+export function sheetEntry(id, key, content, template = null) {
+  const t = template || {};
+  const num = (v, d) => (Number.isFinite(v) ? v : d);
+  return {
+    id, world_book_id: 'dramaturg', comment: key, disabled: false, constant: true, extensions: {},
+    key: [key], keysecondary: [], position: num(t.position, 0), depth: num(t.depth, 4), role: t.role ?? null,
+    priority: num(t.priority, 10), probability: 100, use_probability: false, content,
+    automation_id: null, selective: false, selective_logic: 0, group_name: '', group_override: false, group_weight: 100,
+    match_whole_words: false, case_sensitive: false, use_regex: false, prevent_recursion: true, exclude_recursion: true,
+    delay_until_recursion: false, exclude_greeting: false, scan_depth: null, order_value: num(t.order_value, 100),
+    sticky: 0, cooldown: 0, delay: 0,
+  };
+}
+
+// ── 최초 정리하기: 카드 → 압축 블록 ───────────────────────────────────────────
+const CARD_FIELD_MAX = 3500;
+export function digestMessages(cards, { names = [], rel = true } = {}) {
+  const src = cards.map((c) => [
+    `@@${c.id} ${c.name}${c.core ? ' (core)' : ''}`,
+    ...[['description', c.description], ['personality', c.personality], ['scenario', c.scenario]].map(([k, v]) => (String(v || '').trim() ? `${k}: ${String(v).trim().slice(0, CARD_FIELD_MAX)}` : '')).filter(Boolean),
+  ].join('\n')).join('\n\n');
+  const system = [
+    'You condense roleplay character cards into a compact cast sheet that sits in a system prompt.',
+    'For each card write exactly one block that starts with its marker line "@@<id>" and then one line:',
+    '- core (marked core, or one of the few people the story turns on): - Name: { age · sex · seat | look | personality basis | charm | surface ↔ inner | desire / goal | fixed | role }',
+    '- everyone else: - Name: { age · sex · seat | look | trait | role }',
+    'Rules: keep the card\'s facts only, never invent; drop a field the card does not give; look = 2-4 telling visual details; seat = job or position in the world; charm = what draws people; fixed = what never changes however close they get; role = what this person does in the story.',
+    'Use the card\'s language for names and proper nouns; keep every block under 450 characters.',
+    rel ? 'After all blocks write "@@rel" and then up to 12 lines "- A ↔ B: relation" or "- A → B: feeling" for ties the cards actually state, including ties to people listed as already in the story.' : 'Do not write relationships.',
+    'Output only the blocks, nothing else.',
+  ].join('\n');
+  const user = [names.length ? `Already in the story: ${names.join(', ')}` : '', 'Cards:', src].filter(Boolean).join('\n\n');
+  return [{ role: 'system', content: system }, { role: 'user', content: user }];
+}
+
+export function parseDigest(text, ids) {
+  const want = new Set(ids || []);
+  const blocks = {};
+  let rel = null;
+  const parts = String(text || '').replace(/\r/g, '').split(/^@@/m).slice(1);
+  for (const p of parts) {
+    const nl = p.indexOf('\n');
+    const head = (nl < 0 ? p : p.slice(0, nl)).trim();
+    const body = (nl < 0 ? '' : p.slice(nl + 1)).trim().replace(/^```\w*|```$/gm, '').trim();
+    const id = head.split(/\s+/)[0];
+    if (id === 'rel') { rel = body.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('-')).slice(0, 20).join('\n'); continue; }
+    if (want.has(id) && body) blocks[id] = body.slice(0, STORY_MAX.block);
+  }
+  return { blocks, rel };
+}
+
+// ── 로어북 항목 나누기: 키워드 없는 항목 → C/L/I + 이름 ─────────────────────────
+export function classifyMessages(entries) {
+  const lines = entries.map((e) => `${e.id} | ${String(e.comment || '').replace(/\s+/g, ' ').slice(0, 60)} | ${(e.key || []).slice(0, 4).join(', ').slice(0, 80)} | ${String(e.content || '').replace(/\s+/g, ' ').slice(0, 90)}`);
+  return [
+    { role: 'system', content: [
+      'You sort lorebook entries into three kinds: C = a person or a group of people, L = a place, I = any other information (organizations, items, rules, events, lore).',
+      'For each entry write one line: <id> | <C|L|I> | <short name>',
+      'short name = the entry\'s subject as written in the entry (a person\'s name, a place name, a topic), no spaces, max 20 characters. Never invent ids; skip an entry only when it has no clear subject.',
+      'Output only the lines.',
+    ].join('\n') },
+    { role: 'user', content: lines.join('\n') },
+  ];
+}
+export function parseClassify(text, ids) {
+  const want = new Set(ids || []);
+  const out = [];
+  const seen = new Set();
+  for (const line of String(text || '').split('\n')) {
+    const m = /^\s*([\w-]{1,128})\s*\|\s*([CLI])\s*\|\s*(.+?)\s*$/.exec(line);
+    if (!m || !want.has(m[1]) || seen.has(m[1])) continue;
+    const key = makeKey(m[2], m[3]);
+    if (!key) continue;
+    seen.add(m[1]);
+    out.push({ id: m[1], kind: m[2], key });
+  }
+  return out;
+}
+
+// 로어북마다 키워드 블록(화면 표시·연결란 목록용)
+export function bookKeys(entries) {
+  const out = { C: [], L: [], I: [], none: 0, constant: 0, total: 0 };
+  for (const e of entries || []) {
+    if (!e || e.disabled) continue;
+    out.total++;
+    if (e.constant) { out.constant++; continue; }
+    const k = prefixKey(e.key);
+    if (k) out[k[0]].push(k); else out.none++;
+  }
+  for (const k of Object.keys(KINDS)) out[k] = [...new Set(out[k])];
+  return out;
+}
+export function mergeKeys(st, perBook) {
+  const keys = { C: activeCast(st).map((c) => c.key).filter(Boolean), L: [], I: [] };
+  for (const b of activeBooks(st)) {
+    const k = perBook?.[b.id];
+    if (!k) continue;
+    for (const kind of Object.keys(KINDS)) keys[kind].push(...k[kind]);
+  }
+  for (const kind of Object.keys(KINDS)) keys[kind] = [...new Set(keys[kind])].slice(0, 200);
+  return keys;
+}
+
+// 로어북 정보에 다는 세계 태그
+export const BOOK_TAG_KEY = 'dramaturg_tags';
+export const bookTags = (book) => (Array.isArray(book?.metadata?.[BOOK_TAG_KEY]) ? book.metadata[BOOK_TAG_KEY].filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim()) : []);
+
+
+// 드라마투르그 · 이야기 구성 백엔드(0.6.0).
+// host: { getStory(chatId,user), putStory(chatId,user,story), callModel(messages,user,maxTokens) }
+// 고치는 것: 채팅 로어북 목록(드라마투르그가 붙인 것만 떼고 붙임), 로어북 정보의 세계 태그,
+//           로어북 항목의 반응 키워드(C_/L_/I_ 하나를 더하기만 하고, 붙인 것은 기록해 「떼기」로 되돌림)
+const CLASSIFY_BATCH = 120;
+
+export function createStory(api, host) {
+  const cacheOf = new Map(); // key → { at, v }
+  const cached = async (key, ms, fn) => {
+    const hit = cacheOf.get(key);
+    if (hit && Date.now() - hit.at < ms) return hit.v;
+    const v = await fn();
+    cacheOf.set(key, { at: Date.now(), v });
+    if (cacheOf.size > 300) cacheOf.clear();
+    return v;
+  };
+  const drop = (prefix) => { for (const k of cacheOf.keys()) if (k.startsWith(prefix)) cacheOf.delete(k); };
+
+  async function pages(fn, limit = 200, cap = 2000) {
+    const out = [];
+    for (let offset = 0; offset < cap; offset += limit) {
+      const r = await fn(limit, offset);
+      const data = Array.isArray(r?.data) ? r.data : Array.isArray(r) ? r : [];
+      out.push(...data);
+      if (data.length < limit || (Number.isFinite(r?.total) && out.length >= r.total)) break;
+    }
+    return out;
+  }
+  const allCards = (user) => cached(`${user}:cards`, 30000, async () => (await pages((limit, offset) => api.characters.list({ limit, offset, userId: user })))
+    .map((c) => ({ id: c.id, name: c.name || '', tags: Array.isArray(c.tags) ? c.tags : [], books: Array.isArray(c.extensions?.world_book_ids) ? c.extensions.world_book_ids.filter((x) => STORY_ID_RE.test(x)) : [] })));
+  const allBooks = (user) => cached(`${user}:books`, 30000, async () => (await pages((limit, offset) => api.world_books.list({ limit, offset, userId: user })))
+    .map((b) => ({ id: b.id, name: b.name || '', tags: bookTags(b) })));
+  const entriesOf = (bookId, user) => cached(`${user}:e:${bookId}`, 30000, async () => {
+    try { return await pages((limit, offset) => api.world_books.entries.list(bookId, { limit, offset, userId: user }), 200, 3000); } catch { return []; }
+  });
+  const cardOf = (id, user) => cached(`${user}:card:${id}`, 60000, async () => { try { return await api.characters.get(id, user); } catch { return null; } });
+
+  // 세계 태그로 모으기: 그 태그 카드 + 카드들에 연결된 로어북 + 세계 태그를 단 로어북
+  async function scan(tag, user) {
+    const [cards, books] = await Promise.all([allCards(user), allBooks(user)]);
+    const tags = [...new Set([...cards.flatMap((c) => c.tags), ...books.flatMap((b) => b.tags)])].sort((a, b) => a.localeCompare(b, 'ko'));
+    if (!tag) return { tags, cards: [], books: [], allCards: cards.map(({ id, name }) => ({ id, name })), allBooks: books.map(({ id, name, tags: t }) => ({ id, name, tags: t })) };
+    const tc = cards.filter((c) => c.tags.includes(tag));
+    const byId = new Map(books.map((b) => [b.id, b]));
+    const bookIds = [...new Set([...tc.flatMap((c) => c.books), ...books.filter((b) => b.tags.includes(tag)).map((b) => b.id)])].filter((id) => byId.has(id));
+    return {
+      tags,
+      cards: tc.map(({ id, name }) => ({ id, name })),
+      books: bookIds.map((id) => ({ id, name: byId.get(id).name, tagged: byId.get(id).tags.includes(tag) })),
+      allCards: cards.map(({ id, name }) => ({ id, name })),
+      allBooks: books.map(({ id, name, tags: t }) => ({ id, name, tags: t })),
+    };
+  }
+
+  // 태그로 다시 모은 목록을 지금 구성에 합친다(뺀 것·직접 넣은 것·블록은 남긴다).
+  function mergeScan(st, found) {
+    const cast = st.cast.slice();
+    for (const c of found.cards) if (!cast.some((x) => x.charId === c.id)) cast.push({ charId: c.id, name: c.name, key: makeKey('C', c.name), off: false, core: false, extra: false, block: '', at: 0 });
+    const books = st.books.slice();
+    for (const b of found.books) if (!books.some((x) => x.id === b.id)) books.push({ id: b.id, name: b.name, off: false, extra: false });
+    return normStory({ ...st, cast, books });
+  }
+
+  // 채팅 로어북: 드라마투르그가 붙인 것만 바꾼다.
+  async function syncChatBooks(chatId, st, user) {
+    const chat = await api.chats.get(chatId, user);
+    if (!chat) throw new Error('채팅을 찾지 못했습니다.');
+    const existing = Array.isArray(chat.metadata?.chat_world_book_ids) ? chat.metadata.chat_world_book_ids : [];
+    const mine = new Set(st.attached);
+    const userOwned = existing.filter((id) => !mine.has(id));
+    const want = st.on ? activeBooks(st).map((b) => b.id) : [];
+    const next = [...new Set([...userOwned, ...want])];
+    const attached = want.filter((id) => !userOwned.includes(id));
+    if (JSON.stringify(next) !== JSON.stringify(existing)) {
+      await api.chats.update(chatId, { metadata: { ...(chat.metadata || {}), chat_world_book_ids: next } }, user);
+    }
+    return { ...st, attached };
+  }
+
+  // 구성을 저장할 때마다 채팅 로어북도 맞춘다(「저장」을 따로 안 눌러도 붙고 떨어지게).
+  async function commit(chatId, st, user) {
+    const synced = await syncChatBooks(chatId, normStory(st), user);
+    await host.putStory(chatId, user, normStory(synced));
+  }
+  async function perBookKeys(st, user) {
+    const out = {};
+    for (const b of st.books) out[b.id] = bookKeys(await entriesOf(b.id, user));
+    return out;
+  }
+
+  async function view(chatId, user) {
+    const st = await host.getStory(chatId, user);
+    return { story: st, bookKeys: await perBookKeys(st, user) };
+  }
+
+  async function save(chatId, raw, user) {
+    const cur = await host.getStory(chatId, user);
+    let st = normStory({ ...cur, ...raw, attached: cur.attached, keyed: cur.keyed });
+    await commit(chatId, st, user);
+    return view(chatId, user);
+  }
+
+  async function tagBook(bookId, tag, on, user) {
+    if (!STORY_ID_RE.test(bookId) || !String(tag || '').trim()) throw new Error('로어북과 세계 태그를 골라 주세요.');
+    const b = await api.world_books.get(bookId, user);
+    if (!b) throw new Error('로어북을 찾지 못했습니다.');
+    const tags = new Set(bookTags(b));
+    if (on) tags.add(String(tag).trim()); else tags.delete(String(tag).trim());
+    const metadata = { ...(b.metadata || {}) };
+    if (tags.size) metadata[BOOK_TAG_KEY] = [...tags]; else delete metadata[BOOK_TAG_KEY];
+    await api.world_books.update(bookId, { metadata }, user);
+    drop(`${user}:books`);
+    return { tags: [...tags] };
+  }
+
+  // 최초 정리하기: 블록 없는 카드(또는 고른 카드)만 모델 1회 + 키워드 없는 로어북 항목 나누기
+  async function digest(chatId, { ids = null, books = true } = {}, user) {
+    let st = await host.getStory(chatId, user);
+    const cast = activeCast(st);
+    const target = ids ? cast.filter((c) => ids.includes(c.charId)) : cast.filter((c) => !c.block);
+    const report = { cards: 0, keys: 0, calls: 0 };
+    if (target.length) {
+      const cards = [];
+      for (const c of target) {
+        const card = await cardOf(c.charId, user);
+        if (card) cards.push({ id: c.charId, name: card.name || c.name, core: c.core, description: card.description, personality: card.personality, scenario: card.scenario });
+      }
+      const others = cast.filter((c) => !target.includes(c)).map((c) => c.name);
+      if (cards.length) {
+        const text = await host.callModel(digestMessages(cards, { names: others, rel: true }), user, 4000);
+        report.calls++;
+        const { blocks, rel } = parseDigest(text, cards.map((c) => c.id));
+        st = { ...st, cast: st.cast.map((c) => (blocks[c.charId] ? { ...c, block: blocks[c.charId], at: Date.now() } : c)) };
+        if (rel) {
+          const old = st.rel.split('\n').map((l) => l.trim()).filter(Boolean);
+          st.rel = [...old, ...rel.split('\n').filter((l) => !old.includes(l.trim()))].join('\n');
+        }
+        report.cards = Object.keys(blocks).length;
+      }
+    }
+    if (books) {
+      const keyed = st.keyed.slice();
+      for (const b of activeBooks(st)) {
+        const todo = (await entriesOf(b.id, user)).filter((e) => !e.disabled && !e.constant && !prefixKey(e.key));
+        for (let i = 0; i < todo.length; i += CLASSIFY_BATCH) {
+          const batch = todo.slice(i, i + CLASSIFY_BATCH);
+          const text = await host.callModel(classifyMessages(batch), user, 3000);
+          report.calls++;
+          for (const r of parseClassify(text, batch.map((e) => e.id))) {
+            const e = batch.find((x) => x.id === r.id);
+            await api.world_books.entries.update(e.id, { key: [...(e.key || []), r.key] }, user);
+            keyed.push({ entryId: e.id, bookId: b.id, key: r.key });
+            report.keys++;
+          }
+        }
+        drop(`${user}:e:${b.id}`);
+      }
+      st = { ...st, keyed };
+    }
+    st = normStory(st);
+    await commit(chatId, st, user);
+    return { ...(await view(chatId, user)), report };
+  }
+
+  // 붙인 키워드 떼기(로어북 하나 또는 전부)
+  async function unkey(chatId, bookId, user) {
+    const st = await host.getStory(chatId, user);
+    const keep = [], done = [];
+    for (const k of st.keyed) {
+      if (bookId && k.bookId !== bookId) { keep.push(k); continue; }
+      try {
+        const e = await api.world_books.entries.get(k.entryId, user);
+        if (e) await api.world_books.entries.update(k.entryId, { key: (e.key || []).filter((x) => x !== k.key) }, user);
+        done.push(k);
+      } catch { keep.push(k); }
+      drop(`${user}:e:${k.bookId}`);
+    }
+    await commit(chatId, normStory({ ...st, keyed: keep }), user);
+    return { ...(await view(chatId, user)), removed: done.length };
+  }
+
+  // 키워드 직접 고치기(항목 하나)
+  async function setEntryKey(chatId, { bookId, entryId, kind, name }, user) {
+    const e = await api.world_books.entries.get(entryId, user);
+    if (!e) throw new Error('항목을 찾지 못했습니다.');
+    const key = kind ? makeKey(kind, name) : '';
+    const old = prefixKey(e.key);
+    const keys = (e.key || []).filter((x) => x !== old);
+    if (key) keys.push(key);
+    await api.world_books.entries.update(entryId, { key: keys }, user);
+    const st = await host.getStory(chatId, user);
+    const keyed = st.keyed.filter((k) => k.entryId !== entryId);
+    if (key) keyed.push({ entryId, bookId, key });
+    await commit(chatId, normStory({ ...st, keyed }), user);
+    drop(`${user}:e:${bookId}`);
+    return view(chatId, user);
+  }
+  async function bookEntries(bookId, user) {
+    return (await entriesOf(bookId, user)).filter((e) => !e.disabled).map((e) => ({ id: e.id, comment: e.comment || '', key: prefixKey(e.key), keys: (e.key || []).filter((k) => k !== prefixKey(e.key)).slice(0, 4), constant: !!e.constant }));
+  }
+
+  // 작업실에서 저장한 결과를 이야기 구성에 잇는다.
+  async function onStudioSaved(chatId, saved, kind, user) {
+    const st = await host.getStory(chatId, user);
+    if (!st.on || !saved?.id) return;
+    if (saved.type === 'card') {
+      if (st.cast.some((c) => c.charId === saved.id)) return;
+      await commit(chatId, normStory({ ...st, cast: [...st.cast, { charId: saved.id, name: saved.name, extra: true }] }), user);
+      drop(`${user}:cards`);
+      return;
+    }
+    if (saved.type === 'entry' && saved.bookId) {
+      const key = makeKey(kind === 'person' ? 'C' : 'I', saved.name);
+      const e = await api.world_books.entries.get(saved.id, user);
+      if (e && key && !prefixKey(e.key)) await api.world_books.entries.update(saved.id, { key: [...(e.key || []), key] }, user);
+      let next = { ...st, keyed: key ? [...st.keyed, { entryId: saved.id, bookId: saved.bookId, key }] : st.keyed };
+      if (!st.books.some((b) => b.id === saved.bookId)) {
+        let name = '';
+        try { name = (await api.world_books.get(saved.bookId, user))?.name || ''; } catch {}
+        next = { ...next, books: [...st.books, { id: saved.bookId, name, extra: true }] };
+      }
+      await commit(chatId, next, user);
+      drop(`${user}:e:${saved.bookId}`);
+    }
+  }
+
+  // 프롬프트에 넣을 두 글
+  async function promptParts(chatId, user) {
+    const st = await host.getStory(chatId, user);
+    if (!st.on) return null;
+    const keys = mergeKeys(st, await perBookKeys(st, user));
+    return { story: storyPrompt(st), link: linkPrompt(keys, st.link) };
+  }
+
+  // 로어북 가로채기: 직전 응답 lore 태그 키워드 → 카드 원본 + C_/L_/I_ 항목만 켜기
+  async function worldInfo(ctx) {
+    try {
+      const chatId = ctx?.chatId, user = ctx?.userId;
+      if (!STORY_ID_RE.test(chatId || '') || typeof user !== 'string' || !user) return undefined;
+      const st = await host.getStory(chatId, user);
+      if (!st.on) return undefined;
+      const msgs = Array.isArray(ctx.messages) ? ctx.messages : [];
+      let keys = [];
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const m = msgs[i];
+        if (m?.role === 'assistant' && !m.is_user) { keys = parseLoreKeys(m.content); break; }
+      }
+      const want = new Set(keys);
+      const plan = wiPlan(ctx.entries, activeBooks(st).map((b) => b.id), keys);
+      const tpl = (ctx.entries || []).find((e) => !e.constant) || null;
+      const additionalEntries = [];
+      for (const c of activeCast(st)) {
+        if (!want.has(c.key)) continue;
+        const card = await cardOf(c.charId, user);
+        if (card) additionalEntries.push(sheetEntry(`card-${c.charId}`, c.key, cardSheet(card), tpl));
+      }
+      if (!plan.forced.length && !plan.disabled.length && !additionalEntries.length) return undefined;
+      return { forced: plan.forced, disabled: plan.disabled, additionalEntries };
+    } catch (error) {
+      try { api.log?.warn?.(`드라마투르그: 이야기 구성 로어북을 적용하지 못했습니다 — ${error?.message || error}`); } catch {}
+      return undefined;
+    }
+  }
+
+  async function run(payload, user) {
+    const chatId = payload.chatId;
+    const needChat = () => { if (!STORY_ID_RE.test(chatId || '')) throw new Error('채팅을 먼저 열어 주세요.'); };
+    switch (payload.type) {
+      case 'storyLoad': { needChat(); const v = await view(chatId, user); return { ...v, scan: await scan(v.story.tag, user) }; }
+      case 'storyScan': {
+        needChat();
+        const found = await scan(String(payload.tag || ''), user);
+        if (!payload.apply) return { scan: found };
+        const st = mergeScan({ ...(await host.getStory(chatId, user)), tag: String(payload.tag || '') }, found);
+        await commit(chatId, st, user);
+        return { ...(await view(chatId, user)), scan: found };
+      }
+      case 'storySave': { needChat(); return save(chatId, payload.story || {}, user); }
+      case 'storyTagBook': { const r = await tagBook(payload.bookId, payload.tag, payload.on !== false, user); return { ...r, ...(STORY_ID_RE.test(chatId || '') ? { scan: await scan(String(payload.tag || ''), user) } : {}) }; }
+      case 'storyDigest': { needChat(); return digest(chatId, { ids: Array.isArray(payload.ids) ? payload.ids : null, books: payload.books !== false }, user); }
+      case 'storyUnkey': { needChat(); return unkey(chatId, payload.bookId || null, user); }
+      case 'storyEntries': { return { entries: await bookEntries(payload.bookId, user) }; }
+      case 'storySetKey': { needChat(); return setEntryKey(chatId, payload, user); }
+      case 'storyCard': {
+        if (!STORY_ID_RE.test(payload.charId || '')) throw new Error('카드를 골라 주세요.');
+        const c = await cardOf(payload.charId, user);
+        if (!c) throw new Error('카드를 찾지 못했습니다.');
+        return { card: { name: c.name || '', description: c.description || '', personality: c.personality || '', scenario: c.scenario || '', system_prompt: c.system_prompt || '' } };
+      }
+      case 'storyPreview': { needChat(); return { parts: await promptParts(chatId, user) }; }
+      default: return null;
+    }
+  }
+
+  return { run, worldInfo, promptParts, onStudioSaved, LORE_TAG };
+}
+
 
 // 드라마투르그 · 백엔드 서비스. 저장은 확장 사용자별 저장소(userStorage)만 쓴다.
 //   settings.json      { judgment: string|null, exclude: { [presetId]: string[] }, files: FileMeta[], ledgerKeep: number, sets: id[], jsx: id[] }

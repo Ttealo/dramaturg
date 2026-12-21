@@ -7,9 +7,9 @@ export const KINDS = { C: '인물', L: '장소', I: '정보' };
 export const KEY_RE = /^([CLI])_([^\s|;"<>]{1,40})$/;
 export const STORY_MAX = { story: 6000, style: 4000, block: 1200, rel: 3000, cast: 60, books: 40, keyed: 3000 };
 export const LINK_DEFAULT = 5;
-const ID_RE = /^[\w-]{1,128}$/;
-const str = (v, n) => String(v ?? '').slice(0, n);
-const trimStr = (v, n) => String(v ?? '').trim().slice(0, n);
+export const STORY_ID_RE = /^[\w-]{1,128}$/;
+const sStr = (v, n) => String(v ?? '').slice(0, n);
+const sTrim = (v, n) => String(v ?? '').trim().slice(0, n);
 
 // 이름 → 키워드 이름(공백 빼고 키워드에 못 쓰는 글자 뺌)
 export const keyName = (name) => String(name || '').replace(/[\s|;"<>]+/g, '').slice(0, 40);
@@ -20,30 +20,30 @@ export function normStory(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const n = r.narrator && typeof r.narrator === 'object' ? r.narrator : {};
   const seenC = new Set();
-  const cast = (Array.isArray(r.cast) ? r.cast : []).filter((c) => ID_RE.test(c?.charId || '') && !seenC.has(c.charId) && seenC.add(c.charId)).slice(0, STORY_MAX.cast).map((c) => {
-    const name = trimStr(c.name, 80);
+  const cast = (Array.isArray(r.cast) ? r.cast : []).filter((c) => STORY_ID_RE.test(c?.charId || '') && !seenC.has(c.charId) && seenC.add(c.charId)).slice(0, STORY_MAX.cast).map((c) => {
+    const name = sTrim(c.name, 80);
     const key = KEY_RE.test(c.key || '') && c.key.startsWith('C_') ? c.key : makeKey('C', name);
-    return { charId: c.charId, name, key, off: c.off === true, core: c.core === true, extra: c.extra === true, block: str(c.block, STORY_MAX.block).trim(), at: Number(c.at) || 0 };
+    return { charId: c.charId, name, key, off: c.off === true, core: c.core === true, extra: c.extra === true, block: sStr(c.block, STORY_MAX.block).trim(), at: Number(c.at) || 0 };
   });
   const seenB = new Set();
-  const books = (Array.isArray(r.books) ? r.books : []).filter((b) => ID_RE.test(b?.id || '') && !seenB.has(b.id) && seenB.add(b.id)).slice(0, STORY_MAX.books)
-    .map((b) => ({ id: b.id, name: trimStr(b.name, 120), off: b.off === true, extra: b.extra === true }));
-  const keyed = (Array.isArray(r.keyed) ? r.keyed : []).filter((k) => ID_RE.test(k?.entryId || '') && ID_RE.test(k?.bookId || '') && KEY_RE.test(k?.key || '')).slice(-STORY_MAX.keyed)
+  const books = (Array.isArray(r.books) ? r.books : []).filter((b) => STORY_ID_RE.test(b?.id || '') && !seenB.has(b.id) && seenB.add(b.id)).slice(0, STORY_MAX.books)
+    .map((b) => ({ id: b.id, name: sTrim(b.name, 120), off: b.off === true, extra: b.extra === true }));
+  const keyed = (Array.isArray(r.keyed) ? r.keyed : []).filter((k) => STORY_ID_RE.test(k?.entryId || '') && STORY_ID_RE.test(k?.bookId || '') && KEY_RE.test(k?.key || '')).slice(-STORY_MAX.keyed)
     .map((k) => ({ entryId: k.entryId, bookId: k.bookId, key: k.key }));
   const link = Math.round(Number(r.link));
   return {
     on: r.on === true,
-    tag: trimStr(r.tag, 60),
+    tag: sTrim(r.tag, 60),
     narrator: {
-      charId: ID_RE.test(n.charId || '') ? n.charId : '',
-      story: str(n.story, STORY_MAX.story),
-      style: str(n.style, STORY_MAX.style),
+      charId: STORY_ID_RE.test(n.charId || '') ? n.charId : '',
+      story: sStr(n.story, STORY_MAX.story),
+      style: sStr(n.style, STORY_MAX.style),
       presetStyle: n.presetStyle === true,
     },
     cast,
-    rel: str(r.rel, STORY_MAX.rel),
+    rel: sStr(r.rel, STORY_MAX.rel),
     books,
-    attached: (Array.isArray(r.attached) ? r.attached : []).filter((x) => ID_RE.test(x)).slice(0, STORY_MAX.books * 2),
+    attached: (Array.isArray(r.attached) ? r.attached : []).filter((x) => STORY_ID_RE.test(x)).slice(0, STORY_MAX.books * 2),
     keyed,
     link: Number.isFinite(link) && link >= 1 && link <= 12 ? link : LINK_DEFAULT,
   };

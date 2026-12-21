@@ -198,3 +198,11 @@ test('로어북 세계 태그 달기·떼기', async () => {
   await run(s, 'storyTagBook', { bookId: 'w3', tag: '항구도시', on: false });
   assert.equal(api.bookStore.w3.metadata.dramaturg_tags, undefined);
 });
+
+test('켠 뒤 「태그로 불러오기」만 해도 채팅 로어북이 붙는다', async () => {
+  const api = storyApi();
+  const s = createService(api);
+  await run(s, 'storySave', { story: { on: true } });
+  await run(s, 'storyScan', { tag: '항구도시', apply: true });
+  assert.deepEqual(api.chatStore.c1.metadata.chat_world_book_ids, ['mine', 'w1', 'w2']);
+});
