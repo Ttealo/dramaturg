@@ -401,6 +401,23 @@ export function createStudio(api, host = {}) {
         await saveSession(chatId, s, user);
         return { session: s, sessions: await listSessions(chatId, user), undone: true };
       }
+      case 'studioNoteBook': {
+        // 전개 점검 결과(연출 메모)를 로어북 항목으로 남긴다. 키워드가 대화에 나올 때만 들어간다.
+        needChat();
+        const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
+        const text = String(s.note || '').trim();
+        if (!text) throw new Error('연출 메모가 비었습니다.');
+        const title = String(payload.title || '').trim().slice(0, 200) || '전개 메모';
+        const keys = (Array.isArray(payload.keys) ? payload.keys : String(payload.keys || '').split(/[,，]/)).map((k) => String(k).trim().slice(0, 80)).filter(Boolean).slice(0, 20);
+        if (!keys.length) throw new Error('키워드를 하나 이상 적어 주세요.');
+        let bookId = String(payload.bookId || '');
+        if (payload.newBook) bookId = (await api.world_books.create({ name: String(payload.newBook).slice(0, 200), description: '드라마투르그 작업실에서 만듦' }, user)).id;
+        if (!bookId) throw new Error('저장할 로어북을 골라 주세요.');
+        const e = await api.world_books.entries.create(bookId, { key: keys, content: text, comment: title }, user);
+        s.savedAs = { type: 'entry', id: e?.id || '', bookId, name: title };
+        await saveSession(chatId, s, user);
+        return { saved: s.savedAs, session: s, sessions: await listSessions(chatId, user) };
+      }
       case 'studioSettings': {
         const st = await settings(user);
         return { guides: st.guides, defaults: DEFAULT_STUDIO_GUIDES, connectionId: st.connectionId };

@@ -336,3 +336,21 @@ test('지침 손보기: 모델이 머리말까지 따라 쓰면 걷어 낸다', 
   const m = tunePrompt({ step: 'propose', target: { label: '판정 · 판정식', text: '# A' } });
   assert.ok(m[1].content.includes('<instruction>\n# A\n</instruction>') && m[1].content.indexOf('판정 · 판정식') < m[1].content.indexOf('<instruction>'));
 });
+
+test('전개 점검: 메모의 {{user}}는 말로 바꿔 넣고, 로어북 항목으로도 저장한다', async () => {
+  const { notePrompt } = await import('../src/studio.js');
+  const p = notePrompt(["Prompt {{user}}'s first choice. {{char}} waits."]);
+  assert.ok(!p.includes('{{') && p.includes("the user's character's first choice") && p.includes('the main character waits'));
+  const api = fakeApi();
+  const s = createService(api);
+  const { session } = await s.run({ type: 'studioNew', chatId: 'c1', tool: 'check', edits: { note: 'An employer hides a secret.' } }, 'me');
+  await assert.rejects(s.run({ type: 'studioNoteBook', chatId: 'c1', id: session.id, bookId: 'wb1', keys: '' }, 'me'), /키워드/);
+  const r = await s.run({ type: 'studioNoteBook', chatId: 'c1', id: session.id, bookId: 'wb1', title: '의뢰인의 비밀', keys: '의뢰인, 여관' }, 'me');
+  assert.deepEqual(api.created.entries.at(-1), { bid: 'wb1', key: ['의뢰인', '여관'], content: 'An employer hides a secret.', comment: '의뢰인의 비밀' });
+  assert.equal(r.saved.name, '의뢰인의 비밀');
+  await s.run({ type: 'studioNoteBook', chatId: 'c1', id: session.id, newBook: '전개 메모', keys: ['의뢰인'] }, 'me');
+  assert.equal(api.created.books.at(-1).name, '전개 메모');
+  assert.equal(api.created.entries.at(-1).bid, 'wb9');
+  // 1회·지속 메모는 그대로
+  assert.equal((await s.run({ type: 'load', chatId: 'c1' }, 'me')).chatNotes.once, null);
+});

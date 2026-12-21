@@ -679,6 +679,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
   let tool = 'make';      // make(새 인물·설정) | check(전개 점검) | tune(지침 손보기)
   let showTarget = false;
   let noteMode = 'once';
+  let noteBook = { bookId: '', newBook: '', title: '', keys: '' };
 
   const say = (text, err = false) => { msg = text ? { text, err } : null; };
   const chatId = () => getChatId();
@@ -983,13 +984,16 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
     stAdd(body, card('어디에 쓸까요', '', [
       radio('once', '다음 응답 1회', '다음 사용자 입력의 응답에만 들어갑니다(다시 생성 포함). 그다음 입력에서 사라집니다. 이미 있던 1회 메모는 바뀝니다.'),
       radio('keep', '이 채팅 지속 메모', '끌 때까지 매 응답에 들어갑니다. 설정 탭 「이 채팅 → 연출 메모」에서 보고 끄고 지웁니다.'),
+      radio('book', '로어북 항목으로 저장', '키워드가 대화에 나올 때만 들어갑니다. 특정 인물·장소·사건에 묶인 방향일 때 좋습니다. 로어북에서 고치고 지웁니다.'),
+      noteMode === 'book' ? bookFields() : null,
       stEl('div', { class: 'dst-mu', text: '넣지 않으려면 그냥 닫으면 됩니다. 점검 기록은 남습니다.' }),
     ]));
     stAdd(foot, stEl('span', { class: 'dst-mu', text: '모델을 부르지 않습니다' }),
       stBtn('주고받기', () => { view = 3; render(); }),
-      stBtn('넣기', async () => {
+      stBtn(noteMode === 'book' ? '저장' : '넣기', async () => {
         const text = String(s.note || '').trim();
         if (!text) { say('연출 메모가 비었습니다.', true); render(); return; }
+        if (noteMode === 'book') return saveNoteBook(s, text);
         if (!(await confirm('연출 메모 넣기', `${noteMode === 'keep' ? '이 채팅 지속 메모로' : '다음 응답 1회 메모로'} 넣습니다.\n\n${text}`, '넣기'))) return;
         await persist(true);
         const r = await call('noteAdd', { mode: noteMode, text });
@@ -1122,6 +1126,34 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
         if (!(await confirm('지침 적용', `「${s.tuneLabel}」을 수정안으로 바꿉니다(− ${n.del}줄 · ＋ ${n.add}줄). 지금 글은 이 기록에 남아 되돌릴 수 있습니다.`, '적용'))) return;
         applyCall('studioApply', s);
       }, { pr: true }));
+  }
+
+  // 전개 점검 ④ · 로어북 항목으로 저장
+  const bookFields = () => {
+    const books = info.allBooks || [];
+    const sel = stEl('select', { onchange: (e) => { noteBook.bookId = e.target.value; render(); } }, [stEl('option', { value: '', text: '로어북 고르기…' }), ...books.map((b) => stEl('option', { value: b.id, text: b.name })), stEl('option', { value: '__new', text: '＋ 새 로어북' })]);
+    sel.value = noteBook.bookId;
+    return stEl('div', { style: 'display:flex;flex-direction:column;gap:5px;padding-left:20px' }, [
+      stEl('div', { class: 'dst-row' }, [sel, noteBook.bookId === '__new' ? stEl('input', { type: 'text', value: noteBook.newBook, placeholder: '새 로어북 이름', oninput: (e) => { noteBook.newBook = e.target.value; } }) : null]),
+      stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '항목 이름' }), stEl('input', { type: 'text', value: noteBook.title, placeholder: '예: 의뢰인의 비밀', style: 'flex:1', oninput: (e) => { noteBook.title = e.target.value; } })]),
+      stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '키워드' }), stEl('input', { type: 'text', value: noteBook.keys, placeholder: '쉼표로 나눔 · 예: 의뢰인, 여관', style: 'flex:1', oninput: (e) => { noteBook.keys = e.target.value; } })]),
+    ]);
+  };
+  async function saveNoteBook(s, text) {
+    const keys = noteBook.keys.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+    if (!keys.length) { say('키워드를 하나 이상 적어 주세요.', true); render(); return; }
+    const isNew = noteBook.bookId === '__new';
+    if (!noteBook.bookId) { say('저장할 로어북을 골라 주세요.', true); render(); return; }
+    const newBook = isNew ? (noteBook.newBook.trim() || '전개 메모') : '';
+    const name = isNew ? `「${newBook}」(새로 만듦)` : `「${(info.allBooks || []).find((b) => b.id === noteBook.bookId)?.name}」`;
+    if (!(await confirm('로어북에 저장', `로어북 ${name}에 항목 「${noteBook.title.trim() || '전개 메모'}」로 저장합니다. 키워드: ${keys.join(', ')}\n\n${text}`, '저장'))) return;
+    await persist(true);
+    const r = await call('studioNoteBook', { id: s.id, edits: editsOf(s), bookId: isNew ? '' : noteBook.bookId, newBook, title: noteBook.title, keys });
+    if (!r.ok) { say(`저장하지 못했습니다: ${r.error}`, true); render(); return; }
+    sess = r.session; info.sessions = r.sessions;
+    if (isNew) { info.allBooks = [...(info.allBooks || []), { id: r.saved.bookId, name: newBook }]; noteBook.bookId = r.saved.bookId; }
+    say(`로어북 항목으로 저장했습니다: 「${r.saved.name}」. 키워드가 대화에 나오면 들어갑니다.`);
+    render();
   }
 
   // ③ 확인 --------------------------------------------------------------------

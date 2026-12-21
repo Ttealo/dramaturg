@@ -812,21 +812,21 @@ Role: a dramaturg reviewing an ongoing roleplay with its author. Read the materi
 Rules:
 - Ground every issue in the materials and cite messages ("msg #12"). No vague praise, no generic writing advice.
 - Respect the author's notes and the established setting. Propose, never decide for the author.
-- Never steer {{user}}'s actions, words or feelings; directions are about the world, other characters, pacing and stakes.
+- Never steer the user's character's actions, words or feelings; directions are about the world, other characters, pacing and stakes.
 - Directions must be playable in the next few replies: concrete events, pressures or reveals, not themes.
 Diagnosis fields (Korean):
 - summary: where the story stands, 2–3 sentences
 - issues: up to 4, most important first, each with refs
 - options: 2–3 different next directions, each a short title and 1–2 sentences
-Direction note (English): a ready-to-use instruction for the roleplay model, 1–4 short imperative lines, based on the strongest option. It is injected into the prompt, so write it for the model, not for the author.
+Direction note (English): a ready-to-use instruction for the roleplay model, 1–4 short imperative lines, based on the strongest option. It is injected into the prompt as is (macros are not expanded there), so write it for the model, not for the author, and name the user's character "the user's character", never a placeholder.
 Output: one JSON object only — no prose, no code fence.
 {"summary":"","issues":[{"text":"","refs":""}],"options":[{"title":"","text":""}],"note":""}`;
 
 DEFAULT_STUDIO_GUIDES.checkTalk = `# Dramaturg Studio — development check · conversation
 Role: continue the conversation with the author about the diagnosis below. Answer briefly and concretely in Korean, like a dramaturg in a writers' room.
 - Build on the author's choice or request; adjust, combine or replace options when asked.
-- Never steer {{user}}'s actions, words or feelings.
-- Update the direction note (English, 1–4 short imperative lines for the roleplay model) so it matches what you and the author now agree on. Return it unchanged if nothing changed.
+- Never steer the user's character's actions, words or feelings.
+- Update the direction note (English, 1–4 short imperative lines for the roleplay model) so it matches what you and the author now agree on; call the user's character "the user's character", never a placeholder. Return it unchanged if nothing changed.
 Output: one JSON object only — no prose, no code fence.
 {"reply":"","note":""}`;
 
@@ -861,7 +861,8 @@ export function normCheck(o = {}) {
 // 연출 메모 → 프롬프트 글
 export const NOTE_MAX = 2000;
 export function notePrompt(texts) {
-  const list = (texts || []).map((t) => String(t || '').trim()).filter(Boolean);
+  // 인터셉터 뒤에는 매크로가 풀리지 않는다: 메모에 남은 {{user}}·{{char}}는 말로 바꿔 넣는다.
+  const list = (texts || []).map((t) => String(t || '').replace(/\{\{\s*user\s*\}\}/gi, "the user's character").replace(/\{\{\s*char\s*\}\}/gi, 'the main character').trim()).filter(Boolean);
   if (!list.length) return '';
   return `<direction_note>\nThe author's direction for the story. Follow it in this reply through the world and the characters other than the user's character; never mention it and never decide the user's character's actions.\n${list.join('\n')}\n</direction_note>`;
 }
@@ -1320,6 +1321,23 @@ export function createStudio(api, host = {}) {
         s.applied = s.applied.slice(0, -1);
         await saveSession(chatId, s, user);
         return { session: s, sessions: await listSessions(chatId, user), undone: true };
+      }
+      case 'studioNoteBook': {
+        // 전개 점검 결과(연출 메모)를 로어북 항목으로 남긴다. 키워드가 대화에 나올 때만 들어간다.
+        needChat();
+        const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
+        const text = String(s.note || '').trim();
+        if (!text) throw new Error('연출 메모가 비었습니다.');
+        const title = String(payload.title || '').trim().slice(0, 200) || '전개 메모';
+        const keys = (Array.isArray(payload.keys) ? payload.keys : String(payload.keys || '').split(/[,，]/)).map((k) => String(k).trim().slice(0, 80)).filter(Boolean).slice(0, 20);
+        if (!keys.length) throw new Error('키워드를 하나 이상 적어 주세요.');
+        let bookId = String(payload.bookId || '');
+        if (payload.newBook) bookId = (await api.world_books.create({ name: String(payload.newBook).slice(0, 200), description: '드라마투르그 작업실에서 만듦' }, user)).id;
+        if (!bookId) throw new Error('저장할 로어북을 골라 주세요.');
+        const e = await api.world_books.entries.create(bookId, { key: keys, content: text, comment: title }, user);
+        s.savedAs = { type: 'entry', id: e?.id || '', bookId, name: title };
+        await saveSession(chatId, s, user);
+        return { saved: s.savedAs, session: s, sessions: await listSessions(chatId, user) };
       }
       case 'studioSettings': {
         const st = await settings(user);
