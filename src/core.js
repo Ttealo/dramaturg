@@ -485,9 +485,9 @@ export const STANCE_AXES = {
 };
 
 const IMP_TEXT = [
-  `Level 1 · no portrayal: write nothing new about [U] — no actions, appearance, position, reactions, sensations or inner state. Show only the world, events and other characters; [U] may be absent from the prose.
+  `Level 1 · no portrayal: write nothing new about [U] — no actions, appearance, position, reactions, sensations or inner state. Show only the world, events and other characters; [U] may be absent from the prose. This also bans hiding [U] as the unnamed subject (a bed creaks under someone's weight, a coat ends up on a hook, tired muscles settle) and showing [U]'s looks, scent or body through other characters' eyes.
 e.g. A white flash floods the corridor. Someone screams in the distance.`,
-  `Level 2 · confirmed only: describe [U] only through what the user's input states or what is already established (appearance, posture, position, declared actions). Add no reactions, expressions or inner states.
+  `Level 2 · confirmed only: describe [U] only through what the user's input states or what is already established (appearance, posture, position, declared actions). Add no reactions, expressions or inner states, and do not slip in new actions through sentences that leave [U] unnamed (a coat ends up on a hook).
 e.g. White light pours down at the feet of [U], standing in the corridor.`,
   `Level 3 · indirect: besides confirmed facts, show how outside events reach [U] and how other characters observe and interpret [U]. Their reading is their own and may be wrong; never state [U]'s reactions, feelings or thoughts as fact.
 e.g. The flash swallows [U]'s figure for a moment. The man, guessing [U] must be startled too, reaches out.`,
@@ -548,4 +548,33 @@ ${IMP_TEXT[st.imp - 1]}${st.imp < 5 ? '\n- Never write [U]\'s dialogue. Do not e
   if (st.role != null) parts.push(`<user_role>\nHow central [U] is to the story. The narration still follows [U]'s point of view.\n${ROLE_TEXT[st.role - 1]}${st.role >= 2 ? '\n- Other characters pursue their own goals off-screen, and scenes may involve matters that have nothing to do with [U].' : ''}\n</user_role>`);
   if (st.imp == null && st.world == null && st.people == null && st.role == null) return '';
   return `<stance>\n${parts.join('\n')}\n</stance>`;
+}
+
+// ── 줄 단위 비교(지침 손보기): ' ' 같음 · '-' 뺌 · '+' 더함 ─────────────────────────
+export function lineDiff(a, b) {
+  const x = String(a ?? '').replace(/\r\n/g, '\n').split('\n');
+  const y = String(b ?? '').replace(/\r\n/g, '\n').split('\n');
+  let p = 0;
+  while (p < x.length && p < y.length && x[p] === y[p]) p++;
+  let q = 0;
+  while (q < x.length - p && q < y.length - p && x[x.length - 1 - q] === y[y.length - 1 - q]) q++;
+  const xs = x.slice(p, x.length - q), ys = y.slice(p, y.length - q);
+  const mid = [];
+  if (xs.length * ys.length > 400000) {
+    for (const s of xs) mid.push({ t: '-', s });
+    for (const s of ys) mid.push({ t: '+', s });
+  } else {
+    const n = xs.length, m = ys.length;
+    const L = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = xs[i] === ys[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (xs[i] === ys[j]) { mid.push({ t: ' ', s: xs[i] }); i++; j++; }
+      else if (L[i + 1][j] >= L[i][j + 1]) mid.push({ t: '-', s: xs[i++] });
+      else mid.push({ t: '+', s: ys[j++] });
+    }
+    while (i < n) mid.push({ t: '-', s: xs[i++] });
+    while (j < m) mid.push({ t: '+', s: ys[j++] });
+  }
+  return [...x.slice(0, p).map((s) => ({ t: ' ', s })), ...mid, ...x.slice(x.length - q).map((s) => ({ t: ' ', s }))];
 }

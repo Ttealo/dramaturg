@@ -284,3 +284,50 @@ export function notePrompt(texts) {
   if (!list.length) return '';
   return `<direction_note>\nThe author's direction for the story. Follow it in this reply through the world and the characters other than the user's character; never mention it and never decide the user's character's actions.\n${list.join('\n')}\n</direction_note>`;
 }
+
+// 지침 손보기 -------------------------------------------------------------------
+DEFAULT_STUDIO_GUIDES.tune = `# Dramaturg Studio — instruction tuning
+Role: an editor of roleplay instructions. The author shows one instruction (text the roleplay model reads every turn, or a studio tool reads when used) and what goes wrong. Revise it so the model behaves the way the author wants.
+Rules:
+- Change only what the problem needs. Keep every other line word for word, in the same order, language and format.
+- Fix the cause, not the symptom: a vague rule → concrete behavior; a missing rule → one short line; conflicting lines → one clear rule. Prefer sharpening or cutting over adding.
+- Keep the format: tags, headings, key=value lines, JSON output lines, and placeholders such as {{user}} and {{char}}. Never invent new placeholders or tags.
+- If recent replies are given, ground the diagnosis in them ("reply #3").
+- If this instruction is not the cause, say so in reason and return the text unchanged.
+Fields (Korean except text): reason = what causes the problem, 1–3 sentences; changes = each change and why; text = the full revised instruction.
+Output: one JSON object only — no prose, no code fence.
+{"reason":"","changes":[{"what":"","why":""}],"text":""}`;
+
+DEFAULT_STUDIO_GUIDES.tuneTalk = `# Dramaturg Studio — instruction tuning · conversation
+Role: keep revising the instruction with the author. Reply briefly and concretely in Korean.
+- Apply the author's request to the current proposal ("shorter", "keep this line", "undo the second change"). Keep untouched lines word for word.
+- Keep the format and placeholders, as in the original.
+- Return the full updated text in text, or the current proposal unchanged if the author only asked a question. List in changes only what differs from the original.
+Output: one JSON object only — no prose, no code fence.
+{"reply":"","changes":[{"what":"","why":""}],"text":""}`;
+
+export const TUNE_MAX_TEXT = 20000;
+export function tunePrompt({ guide, step, target = {}, problem = '', sections = [], session = {}, message = '' }) {
+  const parts = [block('instruction', `name: ${target.label || '(instruction)'}\n---\n${target.text || ''}`)];
+  if (step === 'propose') {
+    parts.push(block('author_problem', String(problem || '').trim() || '(not given: find the weakest part)'));
+    if (sections.length) parts.push(block('recent_replies', sections.map((s) => `### ${s.label}\n${s.text}`).join('\n\n')));
+    parts.push('Revise the instruction.');
+    return [{ role: 'system', content: guide || DEFAULT_STUDIO_GUIDES.tune }, { role: 'user', content: parts.join('\n\n') }];
+  }
+  parts.push(block('author_problem', String(session.problem || '').trim() || '(not given)'));
+  parts.push(block('current_proposal', session.proposal?.text ?? target.text ?? ''));
+  const talk = (session.talk || []).slice(-12);
+  if (talk.length) parts.push(block('conversation', talk.map((t) => `${t.role === 'author' ? 'Author' : 'Editor'}: ${t.text}`).join('\n\n')));
+  parts.push(`Author: ${message}`);
+  return [{ role: 'system', content: guide || DEFAULT_STUDIO_GUIDES.tuneTalk }, { role: 'user', content: parts.join('\n\n') }];
+}
+export function normTune(o = {}, fallback = '') {
+  const text = typeof o.text === 'string' && o.text.trim() ? o.text.replace(/\r\n/g, '\n').replace(/\s+$/, '').slice(0, TUNE_MAX_TEXT) : fallback;
+  return {
+    reason: str(o.reason, 2000).trim(),
+    reply: str(o.reply, 6000).trim(),
+    changes: (Array.isArray(o.changes) ? o.changes : []).map((x) => ({ what: str(typeof x === 'string' ? x : x?.what, 600).trim(), why: str(x?.why, 600).trim() })).filter((x) => x.what).slice(0, 12),
+    text,
+  };
+}

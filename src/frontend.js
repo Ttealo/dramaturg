@@ -131,7 +131,7 @@ export function setup(ctx) {
     pending.set(requestId, resolve);
     ctx.sendToBackend({ requestId, type, chatId, ...extra });
   });
-  const studio = setupStudio(ctx, { call, getChatId: () => chatId, onNotes: (n) => { if (data) { data.chatNotes = n; render(); } } });
+  const studio = setupStudio(ctx, { call, getChatId: () => chatId, onNotes: (n) => { if (data) { data.chatNotes = n; render(); } }, onChanged: () => load() });
   let studioBox = null;
   const offBackend = ctx.onBackendMessage((reply) => {
     const r = pending.get(reply?.requestId);

@@ -1,7 +1,8 @@
-import { DEFAULT_STUDIO_GUIDES, STUDIO_MAX_MATERIAL, STUDIO_MAX_SESSIONS, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normOptions, normDraft, normFinal, mesExample, personEntryText, checkPrompt, normCheck, CHECK_FOCUS } from './studio.js';
+import { DEFAULT_STUDIO_GUIDES, STUDIO_MAX_MATERIAL, STUDIO_MAX_SESSIONS, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normOptions, normDraft, normFinal, mesExample, personEntryText, checkPrompt, normCheck, CHECK_FOCUS, tunePrompt, normTune, TUNE_MAX_TEXT } from './studio.js';
 
 // 드라마투르그 작업실 · 백엔드. 재료 모으기, 세션 저장, 모델 호출(버튼 누를 때만), 카드·로어북 저장.
-export function createStudio(api) {
+// host: 묶음·판정식을 읽고 쓰는 길(service.js가 줌). 지침 손보기에서 쓴다.
+export function createStudio(api, host = {}) {
   const SID_RE = /^[A-Za-z0-9_-]{1,64}$/;
   const sid = () => `st${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const get = (p, user, fallback) => api.userStorage.getJson(p, { fallback, userId: user });
@@ -23,7 +24,7 @@ export function createStudio(api) {
     const idx = await get(indexPath(chatId), user, []);
     return Array.isArray(idx) ? idx : [];
   }
-  const summary = (s) => ({ id: s.id, tool: s.tool, kind: s.kind, target: s.tool === 'check' ? checkTitle(s) : s.target, talks: (s.talk || []).filter((x) => x.role === 'author').length, stage: s.stage, asked: (s.qa || []).filter((x) => x.a || x.skipped).length, savedAs: s.savedAs || null, updatedAt: s.updatedAt });
+  const summary = (s) => ({ id: s.id, tool: s.tool, kind: s.kind, target: s.tool === 'check' ? checkTitle(s) : s.tool === 'tune' ? s.tuneLabel || '' : s.target, applied: (s.applied || []).length, talks: (s.talk || []).filter((x) => x.role === 'author').length, stage: s.stage, asked: (s.qa || []).filter((x) => x.a || x.skipped).length, savedAs: s.savedAs || null, updatedAt: s.updatedAt });
   const checkTitle = (s) => [...(s.focus || []).map((k) => CHECK_FOCUS[k]).filter(Boolean), String(s.focusText || '').trim().slice(0, 30)].filter(Boolean).join(' · ') || '전체 점검';
   async function saveSession(chatId, s, user) {
     s.updatedAt = Date.now();
@@ -57,10 +58,15 @@ export function createStudio(api) {
     if (Array.isArray(e.focus)) s.focus = e.focus.filter((k) => k in CHECK_FOCUS);
     if ('focusText' in e) s.focusText = String(e.focusText || '').slice(0, 4000);
     if ('note' in e) s.note = String(e.note || '').slice(0, 2000);
+    if ('tuneKey' in e) s.tuneKey = String(e.tuneKey || '').slice(0, 300);
+    if ('tuneLabel' in e) s.tuneLabel = String(e.tuneLabel || '').slice(0, 300);
+    if ('problem' in e) s.problem = String(e.problem || '').slice(0, 6000);
+    if ('attach' in e) s.attach = Math.max(0, Math.min(10, Math.round(Number(e.attach) || 0)));
+    if (e.proposal && typeof e.proposal === 'object' && s.proposal) s.proposal.text = String(e.proposal.text ?? s.proposal.text).replace(/\r\n/g, '\n').slice(0, TUNE_MAX_TEXT);
     if (Array.isArray(e.qa)) s.qa = e.qa.slice(0, 60).map((x) => ({ q: String(x.q || '').slice(0, 500), a: String(x.a || '').slice(0, 4000), skipped: !!x.skipped }));
     return s;
   }
-  const newSession = (tool = 'make') => ({ id: sid(), tool: tool === 'check' ? 'check' : 'make', kind: 'person', focus: [], focusText: '', diag: null, talk: [], note: '', target: '', stage: 1, extra: '', connectionId: '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: true, topK: 8, query: '' }, books: {}, state: true, card: false }, draft: null, facts: [], qa: [], versions: [], createdAt: Date.now() });
+  const newSession = (tool = 'make') => ({ id: sid(), tool: ['check', 'tune'].includes(tool) ? tool : 'make', tuneKey: '', tuneLabel: '', problem: '', attach: 3, original: null, proposal: null, applied: [], kind: 'person', focus: [], focusText: '', diag: null, talk: [], note: '', target: '', stage: 1, extra: '', connectionId: '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: true, topK: 8, query: '' }, books: {}, state: true, card: false }, draft: null, facts: [], qa: [], versions: [], createdAt: Date.now() });
 
   // 재료 ----------------------------------------------------------------------
   async function chatInfo(chatId, user) {
@@ -150,6 +156,7 @@ export function createStudio(api) {
   async function runStep(chatId, s, step, extra, user) {
     const st = await settings(user);
     if (s.tool === 'check') return runCheck(chatId, s, step, extra, user, st);
+    if (s.tool === 'tune') return runTune(chatId, s, step, extra, user, st);
     const guide = guideOf(st, s.kind);
     if (step === 'draft') {
       const g = await gather(chatId, s, user);
@@ -213,6 +220,64 @@ export function createStudio(api) {
     throw new Error('알 수 없는 단계입니다.');
   }
 
+  // 지침 손보기 ------------------------------------------------------------------
+  // 대상: 판정식 · 묶음 지침 · 형식 줄(host) + 작업실 지침
+  async function tuneTargets(chatId, user) {
+    const out = [];
+    try { out.push(...((await host.tuneTargets?.(chatId, user)) || [])); } catch {}
+    const st = await settings(user);
+    const LABEL = { person: '인물 · 작업 초안', personFinal: '인물 · 압축', setting: '설정 · 작업 초안', settingFinal: '설정 · 압축', check: '전개 점검 · 진단', checkTalk: '전개 점검 · 주고받기', tune: '지침 손보기 · 수정안', tuneTalk: '지침 손보기 · 주고받기' };
+    for (const k of Object.keys(DEFAULT_STUDIO_GUIDES)) out.push({ key: `studio:${k}`, group: '작업실 지침', label: LABEL[k] || k, text: guideOf(st, k) });
+    return out;
+  }
+  async function tuneRead(chatId, key, user) {
+    const t = (await tuneTargets(chatId, user)).find((x) => x.key === key);
+    if (!t) throw new Error('고칠 대상을 찾지 못했습니다(지워졌을 수 있음).');
+    return t;
+  }
+  async function tuneWrite(key, text, user) {
+    if (key.startsWith('studio:')) {
+      const kind = key.slice(7);
+      if (!(kind in DEFAULT_STUDIO_GUIDES)) throw new Error('알 수 없는 지침입니다.');
+      const st = await settings(user);
+      const t = String(text || '').replace(/\r\n/g, '\n').trim();
+      st.guides[kind] = !t || t === DEFAULT_STUDIO_GUIDES[kind].trim() ? null : t.slice(0, 20000);
+      await put('studio/settings.json', st, user);
+      return;
+    }
+    if (!host.tuneWrite) throw new Error('이 대상은 고칠 수 없습니다.');
+    await host.tuneWrite(key, text, user);
+  }
+  const same = (a, b) => String(a ?? '').replace(/\r\n/g, '\n').trim() === String(b ?? '').replace(/\r\n/g, '\n').trim();
+
+  async function runTune(chatId, s, step, extra, user, st) {
+    if (!s.tuneKey) throw new Error('고칠 지침을 골라 주세요.');
+    if (step === 'propose') {
+      const target = await tuneRead(chatId, s.tuneKey, user);
+      let sections = [];
+      if (s.attach > 0) {
+        const g = await gather(chatId, { materials: { recent: { mode: 'last', n: s.attach * 2 }, bodyOnly: !s.tuneKey.startsWith('format:'), memory: { on: false }, books: {}, state: false, card: false }, extra: '' }, user);
+        sections = g.sections;
+      }
+      const messages = tunePrompt({ guide: guideOf(st, 'tune'), step, target, problem: s.problem, sections });
+      const out = normTune(parseStudioJson(await callModel(s, messages, user)), target.text);
+      Object.assign(s, { tuneLabel: `${target.group} · ${target.label}`, original: target.text, proposal: { text: out.text, reason: out.reason, changes: out.changes }, talk: [], stage: 2 });
+      return { session: s, sentChars: sent(messages) };
+    }
+    if (step === 'talk') {
+      if (!s.proposal) throw new Error('수정안이 아직 없습니다.');
+      const message = String(extra.message || '').trim().slice(0, 4000);
+      if (!message) throw new Error('할 말을 적어 주세요.');
+      const messages = tunePrompt({ guide: guideOf(st, 'tuneTalk'), step, target: { label: s.tuneLabel, text: s.original }, session: s, message });
+      const out = normTune(parseStudioJson(await callModel(s, messages, user)), s.proposal.text);
+      s.talk = [...(s.talk || []), { role: 'author', text: message }, { role: 'dramaturg', text: out.reply || '(답이 비었습니다)' }].slice(-40);
+      s.proposal = { ...s.proposal, text: out.text, changes: out.changes.length ? out.changes : s.proposal.changes };
+      s.stage = 3;
+      return { session: s, sentChars: sent(messages) };
+    }
+    throw new Error('알 수 없는 단계입니다.');
+  }
+
   // 저장 ----------------------------------------------------------------------
   async function saveResult(s, dest, user) {
     const d = s.final;
@@ -260,6 +325,7 @@ export function createStudio(api) {
           character: character ? { id: character.id, name: character.name } : null,
           messageCount,
           hasMemory: !!(api.memories?.cortex?.query || api.chats?.getMemories),
+          targets: (await tuneTargets(chatId, user)).map((x) => ({ key: x.key, group: x.group, label: x.label, chars: [...String(x.text || '')].length, inChat: !!x.inChat })),
         };
       }
       case 'studioNew': {
@@ -305,6 +371,35 @@ export function createStudio(api) {
         s.savedAs = saved; s.stage = 5;
         await saveSession(chatId, s, user);
         return { saved, session: s, sessions: await listSessions(chatId, user) };
+      }
+      case 'studioTargets': { needChat(); return { targets: await tuneTargets(chatId, user) }; }
+      case 'studioApply': {
+        // 수정안 적용: 그 사이 대상이 바뀌었으면 force 없이는 멈춘다. 적용 전 글은 세션에 남겨 되돌릴 수 있다.
+        needChat();
+        const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
+        if (s.tool !== 'tune' || !s.proposal) throw new Error('적용할 수정안이 없습니다.');
+        const cur = await tuneRead(chatId, s.tuneKey, user);
+        const last = (s.applied || []).at(-1);
+        const base = last ? last.after : s.original;
+        if (!payload.force && !same(cur.text, base)) return { changed: true, current: cur.text, session: s };
+        if (same(cur.text, s.proposal.text)) throw new Error('지금 지침과 수정안이 같습니다.');
+        await tuneWrite(s.tuneKey, s.proposal.text, user);
+        s.applied = [...(s.applied || []), { at: Date.now(), before: cur.text, after: s.proposal.text }].slice(-10);
+        s.stage = 4;
+        await saveSession(chatId, s, user);
+        return { session: s, sessions: await listSessions(chatId, user), applied: true };
+      }
+      case 'studioUndo': {
+        needChat();
+        const s = await loadSession(chatId, payload.id, user);
+        const last = (s.applied || []).at(-1);
+        if (s.tool !== 'tune' || !last) throw new Error('되돌릴 적용이 없습니다.');
+        const cur = await tuneRead(chatId, s.tuneKey, user);
+        if (!payload.force && !same(cur.text, last.after)) return { changed: true, current: cur.text, session: s };
+        await tuneWrite(s.tuneKey, last.before, user);
+        s.applied = s.applied.slice(0, -1);
+        await saveSession(chatId, s, user);
+        return { session: s, sessions: await listSessions(chatId, user), undone: true };
       }
       case 'studioSettings': {
         const st = await settings(user);

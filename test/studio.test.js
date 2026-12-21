@@ -261,3 +261,68 @@ test('연기 수위: 0.4.2에서 사칭 방지를 켠 채팅은 간접 묘사로
   const s = createService(api);
   assert.deepEqual((await s.run({ type: 'load', chatId: 'c9' }, 'me')).chatStance, { imp: 3, world: null, people: null, role: null });
 });
+
+test('줄 비교', async () => {
+  const { lineDiff } = await import('../src/core.js');
+  assert.deepEqual(lineDiff('a\nb\nc', 'a\nB\nc\nd').map((x) => x.t + x.s), [' a', '-b', '+B', ' c', '+d']);
+  assert.deepEqual(lineDiff('x', 'x').map((x) => x.t), [' ']);
+});
+
+test('지침 손보기: 대상 → 수정안 → 주고받기 → 적용 → 되돌리기', async () => {
+  const api = fakeApi();
+  const s = createService(api);
+  const saved = await s.run({ type: 'saveSet', set: { name: '기본 묶음', components: [{ tag: 'Hud', code: 'export default function Hud({hp}){return null}' }], guides: [{ name: '문체', text: 'Write in Korean.\nKeep it short.' }] } }, 'me');
+  const setId = saved.set.id, gId = saved.set.guides[0].id, kId = saved.set.components[0].id;
+  await s.run({ type: 'setChat', chatId: 'c1', sets: [setId] }, 'me');
+  const init = await s.run({ type: 'studioInit', chatId: 'c1' }, 'me');
+  const keys = init.targets.map((t) => t.key);
+  assert.ok(keys.includes('judgment') && keys.includes(`guide:${setId}:${gId}`) && keys.includes(`format:${setId}:${kId}`) && keys.includes('studio:tune'));
+  assert.ok(init.targets.find((t) => t.key === `guide:${setId}:${gId}`).group.includes('이 채팅'));
+  const key = `guide:${setId}:${gId}`;
+  const { session } = await s.run({ type: 'studioNew', chatId: 'c1', tool: 'tune', edits: { tuneKey: key, problem: '응답이 너무 길어요', attach: 2 } }, 'me');
+  assert.equal(session.tool, 'tune');
+  api.replies.push(JSON.stringify({ reason: '길이 기준이 없음', changes: [{ what: '분량 줄 추가', why: '짧게' }], text: 'Write in Korean.\nKeep it under 800 characters.' }));
+  const p = await s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'propose' }, 'me');
+  const g1 = api.calls.filter((c) => c[0] === 'gen').at(-1)[1];
+  assert.ok(g1.messages[0].content.includes('instruction tuning') && g1.messages[1].content.includes('Keep it short.') && g1.messages[1].content.includes('응답이 너무 길어요') && g1.messages[1].content.includes('<recent_replies>'));
+  assert.equal(p.session.original, 'Write in Korean.\nKeep it short.');
+  assert.equal(p.session.proposal.text, 'Write in Korean.\nKeep it under 800 characters.');
+  assert.ok(p.session.tuneLabel.includes('문체'));
+  api.replies.push(JSON.stringify({ reply: '숫자를 바꿨어요', changes: [], text: 'Write in Korean.\nKeep it under 600 characters.' }));
+  const t = await s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'talk', message: '600자로' }, 'me');
+  assert.equal(t.session.proposal.text.endsWith('600 characters.'), true);
+  assert.equal(t.session.proposal.changes[0].what, '분량 줄 추가', '바뀐 점이 비면 앞의 것을 둔다');
+  const a = await s.run({ type: 'studioApply', chatId: 'c1', id: session.id }, 'me');
+  assert.equal(a.applied, true);
+  let lib = await s.run({ type: 'components' }, 'me');
+  assert.equal(lib.sets[0].guides[0].text, 'Write in Korean.\nKeep it under 600 characters.');
+  assert.equal(lib.sets[0].components[0].id, kId, '컴포넌트는 그대로');
+  // 그 사이 손으로 바뀌면 멈춘다
+  await s.run({ type: 'saveSet', set: { ...lib.sets[0], components: lib.sets[0].components.map((k) => ({ ...k, formatLine: k.rawFormat })), guides: [{ ...lib.sets[0].guides[0], text: '손으로 고침' }] } }, 'me');
+  const u1 = await s.run({ type: 'studioUndo', chatId: 'c1', id: session.id }, 'me');
+  assert.equal(u1.changed, true);
+  assert.equal(u1.current, '손으로 고침');
+  const u2 = await s.run({ type: 'studioUndo', chatId: 'c1', id: session.id, force: true }, 'me');
+  assert.equal(u2.undone, true);
+  lib = await s.run({ type: 'components' }, 'me');
+  assert.equal(lib.sets[0].guides[0].text, 'Write in Korean.\nKeep it short.');
+  // 판정식·작업실 지침·형식 줄도 같은 길로
+  const j = await s.run({ type: 'studioNew', chatId: 'c1', tool: 'tune', edits: { tuneKey: 'judgment', attach: 0 } }, 'me');
+  api.replies.push(JSON.stringify({ reason: 'r', changes: [], text: '# My judgment' }));
+  await s.run({ type: 'studioRun', chatId: 'c1', id: j.session.id, step: 'propose' }, 'me');
+  assert.ok(!api.calls.filter((c) => c[0] === 'gen').at(-1)[1].messages[1].content.includes('<recent_replies>'), '첨부 0이면 응답 안 보냄');
+  await s.run({ type: 'studioApply', chatId: 'c1', id: j.session.id }, 'me');
+  assert.equal((await s.run({ type: 'load', chatId: 'c1' }, 'me')).judgment, '# My judgment');
+  const f = await s.run({ type: 'studioNew', chatId: 'c1', tool: 'tune', edits: { tuneKey: `format:${setId}:${kId}`, attach: 0 } }, 'me');
+  api.replies.push(JSON.stringify({ reason: 'r', changes: [], text: '<Hud hp="0-100"/> once at the end' }));
+  await s.run({ type: 'studioRun', chatId: 'c1', id: f.session.id, step: 'propose' }, 'me');
+  await s.run({ type: 'studioApply', chatId: 'c1', id: f.session.id }, 'me');
+  assert.equal((await s.run({ type: 'components' }, 'me')).sets[0].components[0].formatLine, '<Hud hp="0-100"/> once at the end');
+  const w = await s.run({ type: 'studioNew', chatId: 'c1', tool: 'tune', edits: { tuneKey: 'studio:check', attach: 0 } }, 'me');
+  api.replies.push(JSON.stringify({ reason: 'r', changes: [], text: '# custom check' }));
+  await s.run({ type: 'studioRun', chatId: 'c1', id: w.session.id, step: 'propose' }, 'me');
+  await s.run({ type: 'studioApply', chatId: 'c1', id: w.session.id }, 'me');
+  assert.equal((await s.run({ type: 'studioSettings' }, 'me')).guides.check, '# custom check');
+  const list = (await s.run({ type: 'studioInit', chatId: 'c1' }, 'me')).sessions;
+  assert.ok(list.some((x) => x.tool === 'tune' && x.target.includes('판정식') && x.applied === 1));
+});

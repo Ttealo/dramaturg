@@ -25,7 +25,7 @@ const MAX_EXAMPLES = 50000; // 예시 호출(화면 미리 보기용, 프롬프�
 const RESERVED_TAG = /^(check|dice)$/i;
 
 export function createService(api) {
-  const studio = createStudio(api);
+  const studio = createStudio(api, { tuneTargets, tuneWrite });
   const readJson = async (path, user, fallback) => {
     try {
       if (!(await api.userStorage.exists(path, user))) return fallback;
@@ -632,6 +632,44 @@ export function createService(api) {
     const idx = (list || []).findIndex((m) => m.id === messageId);
     for (let i = idx - 1; i >= 0; i--) if (list[i].is_user === true) return list[i].id;
     return null;
+  }
+
+  // 지침 손보기가 고칠 수 있는 글: 판정식 · 묶음 지침 · 형식 줄. 이 채팅에서 쓰는 묶음이 먼저.
+  async function tuneTargets(chatId, user) {
+    const c = await userCache(user);
+    const used = validId(chatId) ? (await chatRec(chatId, user)).sets : [];
+    const out = [{ key: 'judgment', group: '판정', label: '판정식', text: c.settings.judgment ?? DEFAULT_JUDGMENT, inChat: true }];
+    const sets = orderedSets(c).sort((a, b) => (used.includes(b.id) ? 1 : 0) - (used.includes(a.id) ? 1 : 0));
+    for (const set of sets) {
+      const inChat = used.includes(set.id);
+      const group = `묶음 「${set.name}」${inChat ? ' · 이 채팅' : ''}`;
+      for (const g of set.guides) out.push({ key: `guide:${set.id}:${g.id}`, group, label: `지침 · ${g.name}`, text: g.text, inChat });
+      for (const k of resolveSet(c, set).components) out.push({ key: `format:${set.id}:${k.id}`, group, label: `형식 줄 · ${k.tag || '(태그 없음)'}`, text: k.formatLine, inChat });
+    }
+    return out;
+  }
+  async function tuneWrite(key, text, user) {
+    const c = await userCache(user);
+    const body = String(text ?? '').replace(/\r\n/g, '\n').trim();
+    if (key === 'judgment') {
+      await saveSettings(user, { judgment: body && body !== DEFAULT_JUDGMENT.trim() ? body : null });
+      return;
+    }
+    const [kind, setId, itemId] = String(key).split(':');
+    const raw = c.sets.get(setId);
+    if (!raw) throw new Error('묶음을 찾지 못했습니다(지워졌을 수 있음).');
+    let next;
+    if (kind === 'guide') {
+      if (!raw.guides.some((g) => g.id === itemId)) throw new Error('지침을 찾지 못했습니다.');
+      next = { ...raw, guides: raw.guides.map((g) => (g.id === itemId ? { ...g, text: body } : g)) };
+    } else if (kind === 'format') {
+      const k = resolveSet(c, raw).components.find((x) => x.id === itemId);
+      if (!k) throw new Error('컴포넌트를 찾지 못했습니다.');
+      next = { ...raw, components: raw.components.map((x) => (x.id === itemId ? { ...x, formatLine: body === k.autoFormat ? '' : body } : x)) };
+    } else throw new Error('알 수 없는 대상입니다.');
+    const set = checkSet(c, next);
+    await writeJson(`sets/${set.id}.json`, set, user);
+    c.sets.set(set.id, set);
   }
 
   async function forgetChat(chatId, user) {

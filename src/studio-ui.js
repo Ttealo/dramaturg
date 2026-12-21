@@ -1,3 +1,4 @@
+import { lineDiff } from './core.js';
 // 드라마투르그 작업실 · 화면. 오른쪽 도킹 패널 + 입력창 「부가 기능」 버튼 + 설정 탭의 작업실 칸.
 const STUDIO_CSS = `
 .dst{display:flex;flex-direction:column;height:100%;min-height:0;font-size:13px;color:var(--lumiverse-text);background:var(--lumiverse-fill-subtle)}
@@ -42,6 +43,12 @@ const STUDIO_CSS = `
 .dst-msg.ok{color:#2f9e6b;border-color:currentColor}
 .dst-ok{color:#2f9e6b;font-size:12px}
 .dst-entries{max-height:220px;overflow:auto;padding:4px 0 4px 20px;display:flex;flex-direction:column;gap:2px}
+.dst-diff{font-family:var(--lumiverse-font-mono,ui-monospace,monospace);font-size:12px;line-height:1.5;border:1px solid var(--lumiverse-border);border-radius:6px;overflow:auto;max-height:360px;background:var(--lumiverse-fill)}
+.dst-diff div{white-space:pre-wrap;padding:0 8px;min-height:1.5em}
+.dst-diff .del{background:color-mix(in srgb,#e5484d 16%,transparent);text-decoration:line-through;text-decoration-color:#e5484d88}
+.dst-diff .add{background:color-mix(in srgb,#2f9e6b 18%,transparent)}
+.dst-diff .eq{color:var(--lumiverse-text-muted)}
+.dst-diff .gap{color:var(--lumiverse-text-muted);font-style:italic;text-align:center}
 .dst-big{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:28px 10px;text-align:center}
 `;
 
@@ -65,9 +72,10 @@ const stNum = (n) => Number(n || 0).toLocaleString('ko-KR');
 const roughTokens = (text) => { const s = String(text || ''); const ko = (s.match(/[\uAC00-\uD7A3\u3131-\u318E]/g) || []).length; return Math.round(ko / 1.6 + (s.length - ko) / 4); };
 const STEPS = ['① 재료', '② 초안', '③ 확인', '④ 질문', '⑤ 완성'];
 const CHECK_STEPS = ['① 재료', '② 진단', '③ 주고받기', '④ 반영'];
+const TUNE_STEPS = ['① 대상', '② 수정안', '③ 주고받기', '④ 적용'];
 const FOCUS_LABELS = { drag: '늘어짐', ooc: '인물이 캐릭터를 벗어남', conflict: '설정 충돌', stuck: '다음 전개 막힘' };
 
-export function setupStudio(ctx, { call, getChatId, onNotes }) {
+export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
   const removeStyle = typeof ctx.dom?.addStyle === 'function' ? ctx.dom.addStyle(STUDIO_CSS) : null;
   let panel = null, panelError = '';
   try {
@@ -88,7 +96,8 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
   let editFact = -1;
   let dest = { to: 'card', bookId: '', newBook: '' };
   let loadedFor = '';
-  let tool = 'make';      // make(새 인물·설정) | check(전개 점검)
+  let tool = 'make';      // make(새 인물·설정) | check(전개 점검) | tune(지침 손보기)
+  let showTarget = false;
   let noteMode = 'once';
 
   const say = (text, err = false) => { msg = text ? { text, err } : null; };
@@ -112,15 +121,15 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
     const r = await call('studioGet', { id });
     if (!r.ok) { say(r.error, true); if (draw) render(); return; }
     sess = r.session; opts = {}; editFact = -1;
-    tool = sess.tool === 'check' ? 'check' : 'make';
-    view = tool === 'check' ? (sess.diag ? Math.max(2, Math.min(3, sess.stage || 2)) : 1) : sess.draft ? Math.max(3, Math.min(5, sess.stage || 3)) : 1;
+    tool = ['check', 'tune'].includes(sess.tool) ? sess.tool : 'make';
+    view = tool === 'tune' ? (sess.proposal ? ((sess.applied || []).length ? 4 : Math.max(2, Math.min(3, sess.stage || 2))) : 1) : tool === 'check' ? (sess.diag ? Math.max(2, Math.min(3, sess.stage || 2)) : 1) : sess.draft ? Math.max(3, Math.min(5, sess.stage || 3)) : 1;
     if (sess.savedAs) view = 5;
     if (draw) { render(); if (view === 1) remeasure(); }
   }
   // 아직 세션이 없을 때 쓰는 빈 틀
-  const blank = () => ({ tool, focus: [], focusText: '', diag: null, talk: [], note: '', kind: 'person', target: '', extra: '', connectionId: info?.defaultConnection || '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: !!info?.hasMemory, topK: 8, query: '' }, books: {}, state: true, card: false }, facts: [], qa: [], versions: [] });
+  const blank = () => ({ tool, tuneKey: '', tuneLabel: '', problem: '', attach: 3, proposal: null, applied: [], focus: [], focusText: '', diag: null, talk: [], note: '', kind: 'person', target: '', extra: '', connectionId: info?.defaultConnection || '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: !!info?.hasMemory, topK: 8, query: '' }, books: {}, state: true, card: false }, facts: [], qa: [], versions: [] });
   const cur = () => sess || (sess = { ...blank(), unsaved: true });
-  const editsOf = (s) => ({ kind: s.kind, target: s.target, extra: s.extra, connectionId: s.connectionId, materials: s.materials, draft: s.draft, facts: s.facts, qa: s.qa, stage: s.stage, final: s.final, finalDialogue: s.finalDialogue, focus: s.focus, focusText: s.focusText, note: s.note });
+  const editsOf = (s) => ({ kind: s.kind, target: s.target, extra: s.extra, connectionId: s.connectionId, materials: s.materials, draft: s.draft, facts: s.facts, qa: s.qa, stage: s.stage, final: s.final, finalDialogue: s.finalDialogue, focus: s.focus, focusText: s.focusText, note: s.note, tuneKey: s.tuneKey, problem: s.problem, attach: s.attach, ...(s.proposal ? { proposal: { text: s.proposal.text } } : {}) });
 
   // 세션 저장(입력 멈춘 뒤 0.6초)
   let saveTimer = null;
@@ -131,7 +140,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
       if (!s) return;
       if (s.unsaved) {
         // 자동 저장으로는 빈 작업을 만들지 않는다(대상 이름·진단이 생기거나 버튼을 누를 때 만든다)
-        if (!force && (s.tool === 'check' ? !s.diag : !String(s.target || '').trim() && !s.draft)) return;
+        if (!force && (s.tool === 'tune' ? !s.proposal : s.tool === 'check' ? !s.diag : !String(s.target || '').trim() && !s.draft)) return;
         const r = await call('studioNew', { tool: s.tool, edits: editsOf(s) });
         if (r.ok) { Object.assign(s, r.session, { unsaved: false }); info.sessions = r.sessions; }
       } else {
@@ -160,17 +169,18 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
     const s = cur();
     if (step === 'draft' && !String(s.target || '').trim()) { say('만들 대상의 이름을 적어 주세요.', true); render(); return null; }
     await persist(true);
-    busy = step === 'diagnose' ? '이야기를 진단하는 중… (모델 1회)' : step === 'talk' ? '드라마투르그가 답하는 중… (모델 1회)' : step === 'draft' ? '초안을 쓰는 중… (모델 1회)' : step === 'compress' ? '영문 압축본을 만드는 중… (모델 1회)' : step === 'revise' ? '답을 반영해 초안을 고치는 중… (모델 1회)' : '방향을 찾는 중… (모델 1회)';
+    if (step === 'propose' && !s.tuneKey) { say('고칠 지침을 골라 주세요.', true); render(); return null; }
+    busy = step === 'propose' ? '수정안을 만드는 중… (모델 1회)' : step === 'diagnose' ? '이야기를 진단하는 중… (모델 1회)' : step === 'talk' ? '드라마투르그가 답하는 중… (모델 1회)' : step === 'draft' ? '초안을 쓰는 중… (모델 1회)' : step === 'compress' ? '영문 압축본을 만드는 중… (모델 1회)' : step === 'revise' ? '답을 반영해 초안을 고치는 중… (모델 1회)' : '방향을 찾는 중… (모델 1회)';
     if (step === 'draft') view = 2;
-    if (step === 'diagnose') view = 2;
+    if (step === 'diagnose' || step === 'propose') view = 2;
     say(''); render();
     const r = await call('studioRun', { id: s.id, step, edits: editsOf(s), ...extra });
     busy = '';
-    if (!r.ok) { say(`모델 호출이 실패했습니다: ${r.error}`, true); if (step === 'draft' || (step === 'diagnose' && !s.diag)) view = 1; render(); return null; }
-    if (step === 'diagnose' || step === 'talk') {
+    if (!r.ok) { say(`모델 호출이 실패했습니다: ${r.error}`, true); if (step === 'draft' || (step === 'diagnose' && !s.diag) || (step === 'propose' && !s.proposal)) view = 1; render(); return null; }
+    if (step === 'diagnose' || step === 'talk' || step === 'propose') {
       sess = r.session;
-      view = step === 'diagnose' ? 2 : 3;
-      say(`${step === 'diagnose' ? '진단을 받았습니다' : '답을 받았습니다'} · 보낸 양 ${stNum(r.sentChars)}자`);
+      view = step === 'talk' ? 3 : 2;
+      say(`${step === 'diagnose' ? '진단을 받았습니다' : step === 'propose' ? '수정안을 받았습니다' : '답을 받았습니다'} · 보낸 양 ${stNum(r.sentChars)}자`);
     }
     info.sessions = r.sessions;
     if (step === 'draft' || step === 'revise' || step === 'compress') {
@@ -201,7 +211,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
     root.append(stEl('div', { class: 'dst-tabs' }, [
       stEl('button', { class: `dst-tab${tool === 'make' ? ' on' : ''}`, type: 'button', text: '✦ 새 인물·설정', disabled: !!busy, onclick: () => switchTool('make') }),
       stEl('button', { class: `dst-tab${tool === 'check' ? ' on' : ''}`, type: 'button', text: '◎ 전개 점검', disabled: !!busy, onclick: () => switchTool('check') }),
-      stEl('button', { class: 'dst-tab', type: 'button', text: '✎ 지침 손보기', disabled: true, title: '다음 판에서' }),
+      stEl('button', { class: `dst-tab${tool === 'tune' ? ' on' : ''}`, type: 'button', text: '✎ 지침 손보기', disabled: !!busy, onclick: () => switchTool('tune') }),
     ]));
     const body = stEl('div', { class: 'dst-body' });
     root.append(body);
@@ -210,29 +220,30 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
 
     // 세션 줄
     const sessSel = stEl('select', { onchange: async (e) => { if (e.target.value === '') { newWork(); return; } await openSession(e.target.value); } },
-      [stEl('option', { value: '', text: '＋ 새로 시작' }), ...(info.sessions || []).filter((x) => (x.tool || 'make') === tool).map((x) => stEl('option', { value: x.id, text: x.tool === 'check' ? `${x.target || '전체 점검'} · ${x.stage >= 2 ? `대화 ${x.talks || 0}번` : '재료'} · ${ago(x.updatedAt)}` : `${x.target || '(이름 없음)'} · ${x.kind === 'setting' ? '설정' : '인물'} · ${x.savedAs ? '저장됨' : x.stage >= 3 ? `질문 ${x.asked}개 답함` : '재료'} · ${ago(x.updatedAt)}` }))]);
+      [stEl('option', { value: '', text: '＋ 새로 시작' }), ...(info.sessions || []).filter((x) => (x.tool || 'make') === tool).map((x) => stEl('option', { value: x.id, text: x.tool === 'tune' ? `${x.target || '(대상 없음)'} · ${x.applied ? `적용 ${x.applied}번` : x.stage >= 2 ? '수정안' : '대상'} · ${ago(x.updatedAt)}` : x.tool === 'check' ? `${x.target || '전체 점검'} · ${x.stage >= 2 ? `대화 ${x.talks || 0}번` : '재료'} · ${ago(x.updatedAt)}` : `${x.target || '(이름 없음)'} · ${x.kind === 'setting' ? '설정' : '인물'} · ${x.savedAs ? '저장됨' : x.stage >= 3 ? `질문 ${x.asked}개 답함` : '재료'} · ${ago(x.updatedAt)}` }))]);
     sessSel.value = sess && !sess.unsaved ? sess.id : '';
     stAdd(body, stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '작업' }), sessSel,
       sess && !sess.unsaved ? stBtn('지우기', async () => {
-        if (!(await confirm('작업 지우기', tool === 'check' ? '이 점검 기록을 지웁니다. 이미 넣은 연출 메모는 그대로입니다.' : `「${sess.target || '이름 없음'}」 작업 기록을 지웁니다. 저장한 카드·로어북은 그대로입니다.`))) return;
+        if (!(await confirm('작업 지우기', tool === 'tune' ? '이 손보기 기록을 지웁니다. 이미 적용한 지침은 그대로이고, 이 기록이 없어지면 되돌리기도 할 수 없습니다.' : tool === 'check' ? '이 점검 기록을 지웁니다. 이미 넣은 연출 메모는 그대로입니다.' : `「${sess.target || '이름 없음'}」 작업 기록을 지웁니다. 저장한 카드·로어북은 그대로입니다.`))) return;
         const r = await call('studioDelete', { id: sess.id });
         if (r.ok) { info.sessions = r.sessions; newWork(); }
       }, { sm: true }) : null]));
 
     // 진행 막대
     const s = cur();
-    const isCheck = tool === 'check';
-    const reach = isCheck ? (s.diag ? 4 : 1) : s.draft ? 5 : 1;
-    stAdd(body, stEl('div', { class: 'dst-steps' }, (isCheck ? CHECK_STEPS : STEPS).flatMap((t, i) => {
+    const isCheck = tool === 'check', isTune = tool === 'tune';
+    const reach = isTune ? (s.proposal ? 4 : 1) : isCheck ? (s.diag ? 4 : 1) : s.draft ? 5 : 1;
+    stAdd(body, stEl('div', { class: 'dst-steps' }, (isTune ? TUNE_STEPS : isCheck ? CHECK_STEPS : STEPS).flatMap((t, i) => {
       const n = i + 1;
-      const b = stEl('button', { type: 'button', class: `dst-st${n === view ? ' on' : n < view ? ' done' : ''}`, text: t, disabled: !!busy || (!isCheck && n === 2) || n > reach, onclick: () => { view = n; render(); if (n === 1) remeasure(); } });
+      const b = stEl('button', { type: 'button', class: `dst-st${n === view ? ' on' : n < view ? ' done' : ''}`, text: t, disabled: !!busy || (!isCheck && !isTune && n === 2) || n > reach, onclick: () => { view = n; render(); if (n === 1) remeasure(); } });
       return i ? [stEl('span', { class: 'dst-arr', text: '›' }), b] : [b];
     })));
     if (msg) stAdd(body, stEl('div', { class: `dst-msg ${msg.err ? 'err' : 'ok'}`, text: msg.text }));
 
     const foot = stEl('div', { class: 'dst-foot' });
     if (busy) { stAdd(body, stEl('div', { class: 'dst-big' }, [stEl('div', { text: '⏳' }), stEl('div', { text: busy }), stEl('div', { class: 'dst-mu', text: '응답이 오면 다음 단계로 넘어갑니다. 패널을 닫아도 계속됩니다.' })])); stAdd(foot, stEl('span', { class: 'dst-mu', text: '모델 응답 기다리는 중…' })); root.append(foot); return; }
-    if (view === 1) viewMaterials(body, foot, s);
+    if (isTune) [viewTuneTarget, viewTuneProposal, viewTuneTalk, viewTuneApply][view - 1](body, foot, s);
+    else if (view === 1) viewMaterials(body, foot, s);
     else if (isCheck && view === 2) viewDiag(body, foot, s);
     else if (isCheck && view === 3) viewTalk(body, foot, s);
     else if (isCheck && view === 4) viewApply(body, foot, s);
@@ -242,7 +253,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
     root.append(foot);
   }
 
-  function switchTool(t) { if (t === tool) return; tool = t; const first = (info?.sessions || []).find((x) => (x.tool || 'make') === t && !x.savedAs); if (first) openSession(first.id); else newWork(); }
+  function switchTool(t) { if (t === tool) return; tool = t; showTarget = false; const first = (info?.sessions || []).find((x) => (x.tool || 'make') === t && !x.savedAs); if (first) openSession(first.id); else newWork(); }
   function newWork() { sess = null; view = 1; opts = {}; editFact = -1; say(''); dest = { to: 'card', bookId: '', newBook: '' }; render(); remeasure(); }
   const ago = (t) => { const m = Math.round((Date.now() - (t || 0)) / 60000); return m < 1 ? '방금' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
   const confirm = async (title, message, confirmLabel) => (typeof ctx.ui?.showConfirm === 'function'
@@ -406,6 +417,130 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
         onNotes?.(r.chatNotes);
         say(noteMode === 'keep' ? '지속 메모로 넣었습니다. 끌 때까지 매 응답에 들어갑니다.' : '1회 메모로 넣었습니다. 다음 응답에 들어갑니다.');
         render();
+      }, { pr: true }));
+  }
+
+  // 지침 손보기 ① 대상 -----------------------------------------------------------
+  const diffView = (a, b) => {
+    const d = lineDiff(a, b);
+    const box = stEl('div', { class: 'dst-diff' });
+    const near = new Set();
+    d.forEach((x, i) => { if (x.t !== ' ') for (let k = i - 2; k <= i + 2; k++) near.add(k); });
+    let gap = 0;
+    const flush = () => { if (gap) { stAdd(box, stEl('div', { class: 'gap', text: `… 같은 줄 ${gap}개` })); gap = 0; } };
+    d.forEach((x, i) => {
+      if (x.t === ' ' && !near.has(i)) { gap++; return; }
+      flush();
+      stAdd(box, stEl('div', { class: x.t === '-' ? 'del' : x.t === '+' ? 'add' : 'eq', text: `${x.t === ' ' ? '  ' : x.t + ' '}${x.s}` }));
+    });
+    flush();
+    const n = { del: d.filter((x) => x.t === '-').length, add: d.filter((x) => x.t === '+').length };
+    return { box, n };
+  };
+  const targetOf = (key) => (info.targets || []).find((x) => x.key === key);
+  function viewTuneTarget(body, foot, s) {
+    const groups = [];
+    for (const t of info.targets || []) { let g = groups.find((x) => x.name === t.group); if (!g) groups.push(g = { name: t.group, items: [] }); g.items.push(t); }
+    const sel = stEl('select', { style: 'flex:1', disabled: !!s.proposal, onchange: async (e) => { s.tuneKey = e.target.value; showTarget = false; persist(); render(); } },
+      [stEl('option', { value: '', text: '고칠 지침 고르기…' }), ...groups.map((g) => stEl('optgroup', { label: g.name }, g.items.map((t) => stEl('option', { value: t.key, text: `${t.label} · ${stNum(t.chars)}자` }))))]);
+    sel.value = s.tuneKey || '';
+    const t = targetOf(s.tuneKey);
+    const peek = stEl('div', {});
+    if (t && showTarget) {
+      peek.append(stEl('div', { class: 'dst-mu', text: '불러오는 중…' }));
+      call('studioTargets').then((r) => { const x = r.ok && r.targets.find((y) => y.key === s.tuneKey); peek.replaceChildren(stEl('textarea', { readOnly: true, value: x ? x.text : '(찾지 못함)', style: 'min-height:160px;font-size:12px' })); });
+    }
+    stAdd(body, card('무엇을 고칠까요', '', [
+      stEl('div', { class: 'dst-row' }, [sel]),
+      s.proposal ? stEl('div', { class: 'dst-mu', text: '수정안을 받은 뒤에는 대상을 바꿀 수 없습니다. 다른 지침은 「＋ 새로 시작」에서 고르세요.' }) : stEl('div', { class: 'dst-mu', text: '판정식, 묶음의 지침·형식 줄(이 채팅에서 쓰는 묶음이 위), 작업실 지침을 고칠 수 있습니다.' }),
+      t ? stBtn(showTarget ? '지금 글 접기' : '지금 글 보기', () => { showTarget = !showTarget; render(); }, { sm: true }) : null, peek,
+    ]));
+    stAdd(body, card('무엇이 문제인가요', '', [stEl('textarea', { value: s.problem || '', placeholder: '예: 응답이 매번 사용자 캐릭터 행동까지 써요 / 기록장 태그를 자꾸 빼먹어요 / 너무 장황해요', oninput: change((e) => { s.problem = e.target.value; }, false) })]));
+    const att = stEl('select', { onchange: change((e) => { s.attach = Number(e.target.value); }, false) }, [0, 1, 3, 5].map((v) => stEl('option', { value: String(v), text: v ? `최근 응답 ${v}개 (+ 그 앞 입력)` : '안 붙임' })));
+    att.value = String(s.attach ?? 3);
+    stAdd(body, card('예로 붙일 응답', '', [stEl('div', { class: 'dst-row' }, [att]), stEl('div', { class: 'dst-mu', text: '문제가 보이는 실제 응답을 같이 보내면 원인을 더 정확히 찾습니다. 형식 줄을 고칠 때는 태그도 그대로 보냅니다.' })]));
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: t ? `${stNum(t.chars)}자 + 붙인 응답 · 모델 1회` : '고칠 지침을 고르세요' }),
+      s.proposal ? stBtn('수정안 보기', () => { view = 2; render(); }) : null,
+      stBtn(s.proposal ? '다시 받기' : '수정안 받기', async () => {
+        if (s.proposal && !(await confirm('수정안 다시 받기', '지금 수정안과 주고받은 대화를 지우고 새로 받습니다.', '다시 받기'))) return;
+        runStep('propose');
+      }, { pr: true, disabled: !s.tuneKey || (!!s.proposal && (s.applied || []).length > 0) }));
+  }
+
+  // 지침 손보기 ② 수정안 ------------------------------------------------------------
+  const proposalBox = (s) => {
+    const p = s.proposal || {};
+    const { box, n } = diffView(s.original, p.text);
+    const edit = stEl('details', {}, [stEl('summary', { class: 'dst-mu', style: 'cursor:pointer', text: '수정안 직접 고치기' }),
+      stEl('textarea', { value: p.text || '', style: 'min-height:200px;font-size:12px;margin-top:6px', oninput: (e) => { p.text = e.target.value; persist(); } }),
+      stBtn('비교 다시 그리기', () => render(), { sm: true })]);
+    return card('바뀌는 곳', n.del || n.add ? `− ${n.del}줄 · ＋ ${n.add}줄` : '바뀐 곳 없음', [box, edit]);
+  };
+  function viewTuneProposal(body, foot, s) {
+    const p = s.proposal || {};
+    stAdd(body, stEl('div', { class: 'dst-mu', text: s.tuneLabel }));
+    stAdd(body, card('원인', '', [stEl('div', { style: 'white-space:pre-wrap;line-height:1.55', text: p.reason || '(설명 없음)' })]));
+    if ((p.changes || []).length) stAdd(body, card('바꾼 점', `${p.changes.length}개`, p.changes.map((c, i) => stEl('div', { class: 'dst-fact' }, [stEl('span', { class: 'dst-chip dst-auth', text: String(i + 1) }), stEl('div', { class: 'dst-t' }, [stEl('div', { text: c.what }), c.why ? stEl('div', { class: 'dst-src', text: c.why }) : null])]))));
+    stAdd(body, proposalBox(s));
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: '여기서는 모델을 부르지 않습니다' }), stBtn('주고받기', () => { view = 3; render(); }), stBtn('적용으로', () => { view = 4; render(); }, { pr: true }));
+  }
+  function viewTuneTalk(body, foot, s) {
+    const talk = s.talk || [];
+    if (!talk.length) stAdd(body, stEl('div', { class: 'dst-mu', text: '수정안을 보고 원하는 걸 말해 주세요. 「더 짧게」「이 줄은 그대로」「두 번째 바꾼 점은 빼 줘」처럼요. 말할 때마다 모델 1회이며 붙인 응답은 다시 보내지 않습니다.' }));
+    for (const t of talk) {
+      const mine = t.role === 'author';
+      stAdd(body, stEl('div', { class: mine ? 'dst-msg' : 'dst-q', style: `white-space:pre-wrap;line-height:1.55;${mine ? 'align-self:flex-end;max-width:88%;background:var(--lumiverse-fill-subtle)' : ''}`, text: `${mine ? '나' : '🎭 드라마투르그'}\n${t.text}` }));
+    }
+    const ta = stEl('textarea', { value: talkDraft, placeholder: '예: 좋은데 두 줄로 줄여 줘요. 첫 줄은 그대로 두고요.', oninput: (e) => { talkDraft = e.target.value; } });
+    stAdd(body, ta);
+    stAdd(body, proposalBox(s));
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: '보내면 모델 1회' }), stBtn('수정안 보기', () => { view = 2; render(); }), stBtn('적용으로', () => { view = 4; render(); }),
+      stBtn('보내기', async () => {
+        const text = ta.value.trim();
+        if (!text) { say('할 말을 적어 주세요.', true); render(); return; }
+        const r = await runStep('talk', { message: text });
+        if (r) { talkDraft = ''; render(); }
+      }, { pr: true }));
+  }
+
+  // 지침 손보기 ④ 적용 ---------------------------------------------------------------
+  async function applyCall(type, s, force = false) {
+    await persist(true);
+    const r = await call(type, { id: s.id, edits: editsOf(s), force });
+    if (!r.ok) { say(`${type === 'studioApply' ? '적용' : '되돌리기'}하지 못했습니다: ${r.error}`, true); render(); return; }
+    if (r.changed) {
+      const ok = await confirm('지침이 그 사이 바뀌었습니다', `고칠 대상이 수정안을 받은 뒤(또는 적용한 뒤) 다른 곳에서 바뀌었습니다. 그래도 ${type === 'studioApply' ? '수정안으로 덮어쓸까요' : '적용 전 글로 되돌릴까요'}? 지금 글은 사라집니다.`, '그래도 진행');
+      if (ok) return applyCall(type, s, true);
+      return;
+    }
+    sess = r.session; info.sessions = r.sessions;
+    say(r.applied ? '적용했습니다. 다음 응답부터 바뀐 지침이 쓰입니다.' : '적용 전으로 되돌렸습니다.');
+    onChanged?.();
+    const t = await call('studioTargets');
+    if (t.ok) info.targets = t.targets.map((x) => ({ key: x.key, group: x.group, label: x.label, chars: [...String(x.text || '')].length }));
+    render();
+  }
+  function viewTuneApply(body, foot, s) {
+    const applied = s.applied || [];
+    const last = applied.at(-1);
+    stAdd(body, stEl('div', { class: 'dst-mu', text: s.tuneLabel }));
+    if (last && last.after === s.proposal?.text) stAdd(body, stEl('div', { class: 'dst-msg ok', text: `이 수정안을 적용해 두었습니다 (${new Date(last.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}).` }));
+    stAdd(body, proposalBox(s));
+    if (applied.length) stAdd(body, card('적용 기록', `${applied.length}번`, [
+      ...applied.map((a, i) => stEl('div', { class: 'dst-mu', text: `${i + 1}. ${new Date(a.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${stNum([...a.before].length)}자 → ${stNum([...a.after].length)}자` })),
+      stEl('div', { class: 'dst-mu', text: '「되돌리기」는 마지막 적용부터 하나씩 그 전 글로 돌립니다.' }),
+    ]));
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: '적용 전에 한 번 더 묻습니다' }),
+      last ? stBtn('되돌리기', async () => {
+        if (!(await confirm('되돌리기', `마지막 적용을 취소하고 그 전 글(${stNum([...last.before].length)}자)로 돌립니다.`, '되돌리기'))) return;
+        applyCall('studioUndo', s);
+      }) : null,
+      stBtn('주고받기', () => { view = 3; render(); }),
+      stBtn('적용', async () => {
+        const { n } = diffView(last ? last.after : s.original, s.proposal?.text);
+        if (!n.del && !n.add) { say('지금 지침과 수정안이 같습니다.', true); render(); return; }
+        if (!(await confirm('지침 적용', `「${s.tuneLabel}」을 수정안으로 바꿉니다(− ${n.del}줄 · ＋ ${n.add}줄). 지금 글은 이 기록에 남아 되돌릴 수 있습니다.`, '적용'))) return;
+        applyCall('studioApply', s);
       }, { pr: true }));
   }
 
@@ -575,7 +710,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
   }
 
   // 여는 길 --------------------------------------------------------------------
-  const open = (t) => { if (t === 'check' || t === 'make') { if (t !== tool) { tool = t; sess = null; loadedFor = ''; } } if (panel) { panel.expand?.(); load(); } else ctx.ui.showConfirm?.({ title: '작업실을 열 수 없습니다', message: `도킹 패널을 만들지 못했습니다(권한 「ui_panels」 확인). ${panelError}` }); };
+  const open = (t) => { if (['check', 'make', 'tune'].includes(t)) { if (t !== tool) { tool = t; sess = null; loadedFor = ''; } } if (panel) { panel.expand?.(); load(); } else ctx.ui.showConfirm?.({ title: '작업실을 열 수 없습니다', message: `도킹 패널을 만들지 못했습니다(권한 「ui_panels」 확인). ${panelError}` }); };
   let action = null;
   try {
     action = ctx.ui.registerInputBarAction?.({ id: 'dramaturg-studio', label: '드라마투르그 작업실', subtitle: '인물·설정 만들기' });
@@ -596,7 +731,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes }) {
         [stEl('option', { value: '', text: '기본 연결' }), ...(info?.connections || []).map((c) => stEl('option', { value: c.id, text: `${c.name}${c.model ? ` · ${c.model}` : ''}` }))]);
       conn.value = st.connectionId || '';
       stAdd(box, stEl('div', { class: 'dmt-row' }, [stEl('span', { class: 'dmt-muted', text: '새 작업의 기본 연결' }), conn]));
-      const GUIDE_LABEL = { person: '인물 · 작업 초안(한국어)', personFinal: '인물 · 압축(영문 카드)', setting: '설정 · 작업 초안(한국어)', settingFinal: '설정 · 압축(영문 항목)', check: '전개 점검 · 진단', checkTalk: '전개 점검 · 주고받기' };
+      const GUIDE_LABEL = { person: '인물 · 작업 초안(한국어)', personFinal: '인물 · 압축(영문 카드)', setting: '설정 · 작업 초안(한국어)', settingFinal: '설정 · 압축(영문 항목)', check: '전개 점검 · 진단', checkTalk: '전개 점검 · 주고받기', tune: '지침 손보기 · 수정안', tuneTalk: '지침 손보기 · 주고받기' };
       for (const kind of Object.keys(GUIDE_LABEL)) {
         const custom = st.guides[kind] !== null;
         const saved = st.guides[kind] ?? st.defaults[kind];
