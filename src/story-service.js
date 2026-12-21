@@ -129,7 +129,7 @@ export function createStory(api, host) {
       }
       const others = cast.filter((c) => !target.includes(c)).map((c) => c.name);
       if (cards.length) {
-        const text = await host.callModel(digestMessages(cards, { names: others, rel: true }), user, 4000);
+        const text = await host.callModel(digestMessages(cards, { names: others, rel: true }), user, 4000, chatId);
         report.calls++;
         const { blocks, rel } = parseDigest(text, cards.map((c) => c.id));
         st = { ...st, cast: st.cast.map((c) => (blocks[c.charId] ? { ...c, block: blocks[c.charId], at: Date.now() } : c)) };
@@ -146,7 +146,7 @@ export function createStory(api, host) {
         const todo = (await entriesOf(b.id, user)).filter((e) => !e.disabled && !e.constant && !prefixKey(e.key));
         for (let i = 0; i < todo.length; i += CLASSIFY_BATCH) {
           const batch = todo.slice(i, i + CLASSIFY_BATCH);
-          const text = await host.callModel(classifyMessages(batch), user, 3000);
+          const text = await host.callModel(classifyMessages(batch), user, 3000, chatId);
           report.calls++;
           for (const r of parseClassify(text, batch.map((e) => e.id))) {
             const e = batch.find((x) => x.id === r.id);

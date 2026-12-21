@@ -206,3 +206,11 @@ test('켠 뒤 「태그로 불러오기」만 해도 채팅 로어북이 붙는�
   await run(s, 'storyScan', { tag: '항구도시', apply: true });
   assert.deepEqual(api.chatStore.c1.metadata.chat_world_book_ids, ['mine', 'w1', 'w2']);
 });
+
+test('키워드 이름: 대괄호 꼬리표와 괄호 글자를 뺀다', () => {
+  assert.equal(makeKey('C', '[시험] 하윤'), 'C_하윤');
+  assert.equal(makeKey('C', '【주연】 서진 '), 'C_서진');
+  assert.equal(makeKey('I', '「원전의 왕」'), 'I_원전의왕');
+  assert.equal(makeKey('C', '[보른]'), 'C_보른');
+  assert.equal(normStory({ cast: [{ charId: 'a1', name: '[시험] 하윤', key: 'C_[시험]하윤' }] }).cast[0].key, 'C_하윤');
+});

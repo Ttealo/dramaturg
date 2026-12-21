@@ -1453,7 +1453,7 @@ export function createStudio(api, host = {}) {
 
 export const LORE_TAG = 'lore';
 export const KINDS = { C: '인물', L: '장소', I: '정보' };
-export const KEY_RE = /^([CLI])_([^\s|;"<>]{1,40})$/;
+export const KEY_RE = /^([CLI])_([^\s|;"<>\[\]【】]{1,40})$/;
 export const STORY_MAX = { story: 6000, style: 4000, block: 1200, rel: 3000, cast: 60, books: 40, keyed: 3000 };
 export const LINK_DEFAULT = 5;
 export const STORY_ID_RE = /^[\w-]{1,128}$/;
@@ -1461,7 +1461,13 @@ const sStr = (v, n) => String(v ?? '').slice(0, n);
 const sTrim = (v, n) => String(v ?? '').trim().slice(0, n);
 
 // 이름 → 키워드 이름(공백 빼고 키워드에 못 쓰는 글자 뺌)
-export const keyName = (name) => String(name || '').replace(/[\s|;"<>]+/g, '').slice(0, 40);
+// 「[시험] 하윤」·「【주연】 하윤」처럼 앞뒤에 붙은 대괄호 꼬리표는 뺀다(다 빼서 비면 꼬리표 안 글자를 쓴다).
+const KEY_DROP = /[\s|;"<>\[\]【】「」『』]+/g;
+export const keyName = (name) => {
+  const raw = String(name || '');
+  const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').replace(KEY_DROP, '');
+  return (bare || raw.replace(KEY_DROP, '')).slice(0, 40);
+};
 export const makeKey = (kind, name) => (KINDS[kind] && keyName(name) ? `${kind}_${keyName(name)}` : '');
 export const prefixKey = (keys) => (Array.isArray(keys) ? keys : []).map((k) => String(k || '').trim()).find((k) => KEY_RE.test(k)) || '';
 
@@ -1808,7 +1814,7 @@ export function createStory(api, host) {
       }
       const others = cast.filter((c) => !target.includes(c)).map((c) => c.name);
       if (cards.length) {
-        const text = await host.callModel(digestMessages(cards, { names: others, rel: true }), user, 4000);
+        const text = await host.callModel(digestMessages(cards, { names: others, rel: true }), user, 4000, chatId);
         report.calls++;
         const { blocks, rel } = parseDigest(text, cards.map((c) => c.id));
         st = { ...st, cast: st.cast.map((c) => (blocks[c.charId] ? { ...c, block: blocks[c.charId], at: Date.now() } : c)) };
@@ -1825,7 +1831,7 @@ export function createStory(api, host) {
         const todo = (await entriesOf(b.id, user)).filter((e) => !e.disabled && !e.constant && !prefixKey(e.key));
         for (let i = 0; i < todo.length; i += CLASSIFY_BATCH) {
           const batch = todo.slice(i, i + CLASSIFY_BATCH);
-          const text = await host.callModel(classifyMessages(batch), user, 3000);
+          const text = await host.callModel(classifyMessages(batch), user, 3000, chatId);
           report.calls++;
           for (const r of parseClassify(text, batch.map((e) => e.id))) {
             const e = batch.find((x) => x.id === r.id);
@@ -2004,10 +2010,13 @@ export function createService(api) {
   const story = createStory(api, {
     getStory: async (chatId, user) => (await chatRec(chatId, user)).story,
     putStory: async (chatId, user, st) => { await saveChatRec(chatId, user, { story: normStory(st) }); },
-    callModel: async (messages, user, maxTokens = 3000) => {
+    // 연결: 작업실에 정한 연결 → 없으면 이 채팅에 고정한 연결 → 없으면 앱 기본.
+    callModel: async (messages, user, maxTokens = 3000, chatId = '') => {
       const st = await readJson('studio/settings.json', user, {});
       const req = { type: 'quiet', messages, parameters: { max_tokens: maxTokens, temperature: 0.3 }, userId: user };
-      if (st?.connectionId) req.connection_id = String(st.connectionId);
+      let conn = String(st?.connectionId || '');
+      if (!conn && chatId) conn = String((await api.chats.get(chatId, user).catch(() => null))?.metadata?.connection_profile_id || '');
+      if (conn) req.connection_id = conn;
       const r = await api.generate.quiet(req);
       const text = typeof r === 'string' ? r : r?.content ?? '';
       if (!String(text).trim()) throw new Error('모델 응답이 비었습니다.');

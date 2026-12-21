@@ -31,10 +31,13 @@ export function createService(api) {
   const story = createStory(api, {
     getStory: async (chatId, user) => (await chatRec(chatId, user)).story,
     putStory: async (chatId, user, st) => { await saveChatRec(chatId, user, { story: normStory(st) }); },
-    callModel: async (messages, user, maxTokens = 3000) => {
+    // 연결: 작업실에 정한 연결 → 없으면 이 채팅에 고정한 연결 → 없으면 앱 기본.
+    callModel: async (messages, user, maxTokens = 3000, chatId = '') => {
       const st = await readJson('studio/settings.json', user, {});
       const req = { type: 'quiet', messages, parameters: { max_tokens: maxTokens, temperature: 0.3 }, userId: user };
-      if (st?.connectionId) req.connection_id = String(st.connectionId);
+      let conn = String(st?.connectionId || '');
+      if (!conn && chatId) conn = String((await api.chats.get(chatId, user).catch(() => null))?.metadata?.connection_profile_id || '');
+      if (conn) req.connection_id = conn;
       const r = await api.generate.quiet(req);
       const text = typeof r === 'string' ? r : r?.content ?? '';
       if (!String(text).trim()) throw new Error('모델 응답이 비었습니다.');

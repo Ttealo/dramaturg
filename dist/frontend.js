@@ -1548,7 +1548,7 @@ export function setupViewers(ctx, { call, getChatId }) {
 
 export const LORE_TAG = 'lore';
 export const KINDS = { C: '인물', L: '장소', I: '정보' };
-export const KEY_RE = /^([CLI])_([^\s|;"<>]{1,40})$/;
+export const KEY_RE = /^([CLI])_([^\s|;"<>\[\]【】]{1,40})$/;
 export const STORY_MAX = { story: 6000, style: 4000, block: 1200, rel: 3000, cast: 60, books: 40, keyed: 3000 };
 export const LINK_DEFAULT = 5;
 export const STORY_ID_RE = /^[\w-]{1,128}$/;
@@ -1556,7 +1556,13 @@ const sStr = (v, n) => String(v ?? '').slice(0, n);
 const sTrim = (v, n) => String(v ?? '').trim().slice(0, n);
 
 // 이름 → 키워드 이름(공백 빼고 키워드에 못 쓰는 글자 뺌)
-export const keyName = (name) => String(name || '').replace(/[\s|;"<>]+/g, '').slice(0, 40);
+// 「[시험] 하윤」·「【주연】 하윤」처럼 앞뒤에 붙은 대괄호 꼬리표는 뺀다(다 빼서 비면 꼬리표 안 글자를 쓴다).
+const KEY_DROP = /[\s|;"<>\[\]【】「」『』]+/g;
+export const keyName = (name) => {
+  const raw = String(name || '');
+  const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').replace(KEY_DROP, '');
+  return (bare || raw.replace(KEY_DROP, '')).slice(0, 40);
+};
 export const makeKey = (kind, name) => (KINDS[kind] && keyName(name) ? `${kind}_${keyName(name)}` : '');
 export const prefixKey = (keys) => (Array.isArray(keys) ? keys : []).map((k) => String(k || '').trim()).find((k) => KEY_RE.test(k)) || '';
 
