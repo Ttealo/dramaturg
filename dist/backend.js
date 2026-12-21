@@ -889,7 +889,7 @@ Output: one JSON object only — no prose, no code fence.
 
 export const TUNE_MAX_TEXT = 20000;
 export function tunePrompt({ guide, step, target = {}, problem = '', sections = [], session = {}, message = '' }) {
-  const parts = [block('instruction', `name: ${target.label || '(instruction)'}\n---\n${target.text || ''}`)];
+  const parts = [`Instruction name: ${target.label || '(instruction)'} (the name is not part of the text)`, block('instruction', target.text || '')];
   if (step === 'propose') {
     parts.push(block('author_problem', String(problem || '').trim() || '(not given: find the weakest part)'));
     if (sections.length) parts.push(block('recent_replies', sections.map((s) => `### ${s.label}\n${s.text}`).join('\n\n')));
@@ -904,7 +904,13 @@ export function tunePrompt({ guide, step, target = {}, problem = '', sections = 
   return [{ role: 'system', content: guide || DEFAULT_STUDIO_GUIDES.tuneTalk }, { role: 'user', content: parts.join('\n\n') }];
 }
 export function normTune(o = {}, fallback = '') {
-  const text = typeof o.text === 'string' && o.text.trim() ? o.text.replace(/\r\n/g, '\n').replace(/\s+$/, '').slice(0, TUNE_MAX_TEXT) : fallback;
+  // 모델이 머리말(name: … / ---)이나 <instruction> 껍데기까지 따라 쓰면 걷어 낸다.
+  const clean = (s) => s.replace(/\r\n/g, '\n')
+    .replace(/^\s*<instruction[^>]*>\n?/, '').replace(/\n?<\/instruction>\s*$/, '')
+    .replace(/^\s*(?:Instruction )?name:[^\n]*\n(?:---[ \t]*\n)?/i, '')
+    .replace(/\s+$/, '');
+  const raw = typeof o.text === 'string' ? clean(o.text) : '';
+  const text = raw.trim() ? raw.slice(0, TUNE_MAX_TEXT) : fallback;
   return {
     reason: str(o.reason, 2000).trim(),
     reply: str(o.reply, 6000).trim(),

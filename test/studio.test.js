@@ -326,3 +326,13 @@ test('지침 손보기: 대상 → 수정안 → 주고받기 → 적용 → 되
   const list = (await s.run({ type: 'studioInit', chatId: 'c1' }, 'me')).sessions;
   assert.ok(list.some((x) => x.tool === 'tune' && x.target.includes('판정식') && x.applied === 1));
 });
+
+test('지침 손보기: 모델이 머리말까지 따라 쓰면 걷어 낸다', async () => {
+  const { normTune, tunePrompt } = await import('../src/studio.js');
+  assert.equal(normTune({ text: 'name: 판정식\n---\n# Judgment\nline' }).text, '# Judgment\nline');
+  assert.equal(normTune({ text: '<instruction>\n# A\n</instruction>' }).text, '# A');
+  assert.equal(normTune({ text: '# A\n---\nB' }).text, '# A\n---\nB', '본문 속 ---는 그대로');
+  assert.equal(normTune({ text: '' }, 'old').text, 'old');
+  const m = tunePrompt({ step: 'propose', target: { label: '판정 · 판정식', text: '# A' } });
+  assert.ok(m[1].content.includes('<instruction>\n# A\n</instruction>') && m[1].content.indexOf('판정 · 판정식') < m[1].content.indexOf('<instruction>'));
+});
