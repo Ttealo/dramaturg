@@ -350,7 +350,7 @@ export function normLength(v) {
   return { min, max };
 }
 
-// 직전 응답이 짧았으면(목표 하한의 85% 미만) 한 줄을 더 붙인다.
+// 직전 응답이 짧았으면(목표 하한의 85% 미만) 늘리라는 한 줄을, 길었으면(상한의 103% 초과) 줄이라는 한 줄을 더 붙인다.
 export function lengthPrompt(len, lastLength = null) {
   if (!len) return '';
   const lines = [
@@ -360,6 +360,9 @@ export function lengthPrompt(len, lastLength = null) {
   ];
   if (Number.isFinite(lastLength) && lastLength < len.min * 0.85) {
     lines.push(`The previous response had only about ${lastLength} characters of prose, well under the target. Write a fuller scene this time.`);
+  }
+  else if (Number.isFinite(lastLength) && lastLength > len.max * 1.03) {
+    lines.push(`The previous response ran to about ${lastLength} characters of prose, over the ${len.max} limit. Keep this one inside the range: cut recap, repeated description and extra beats first, and end the scene earlier rather than compressing it.`);
   }
   return lines.join('\n');
 }

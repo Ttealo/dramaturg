@@ -184,6 +184,11 @@ test('응답 분량: 본문 글자 수와 프롬프트', () => {
   assert.match(p, /only about 600/);
   assert.doesNotMatch(lengthPrompt({ min: 2000, max: 2500 }, 1900), /previous/);
   assert.equal(lengthPrompt(null), '');
+  // 길었으면 줄이라는 한 줄(상한 103% 초과만)
+  const over = lengthPrompt({ min: 2000, max: 2500 }, 2606);
+  assert.match(over, /about 2606 characters of prose, over the 2500 limit/);
+  assert.doesNotMatch(over, /fuller scene/);
+  assert.doesNotMatch(lengthPrompt({ min: 2000, max: 2500 }, 2560), /previous/, '3% 안쪽은 그대로');
 });
 
 test('상태 읽기: HUD 표시와 기록장 칸, 이어받기·비우기', () => {
