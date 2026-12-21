@@ -1,4 +1,4 @@
-import { parseTag, chipModel, propsFromCode, formatLine, usesBody, findTags, TAG_NAME_RE } from './core.js';
+import { parseTag, chipModel, propsFromCode, formatLine, usesBody, findTags, TAG_NAME_RE, STANCE_AXES, stancePrompt, effectiveStance } from './core.js';
 import { setupStudio } from './studio-ui.js';
 
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
@@ -329,6 +329,7 @@ export function setup(ctx) {
   }
   const addToChat = (s) => saveChatSets([...(data.chatSets || []), s.id], `「${s.name}」을 이 채팅에 넣었습니다. 「이 채팅에서 쓰는 묶음」에 ${(data.chatSets || []).length + 1}번으로 들어갔습니다.`);
 
+  const stanceSum = () => { const s2 = data?.chatStance || {}; return ['imp', 'world', 'people', 'role'].filter((k) => s2[k] != null).map((k) => `${{ imp: '사칭', world: '세계', people: '인물', role: '유저' }[k]} ${STANCE_AXES[k].levels[s2[k] - 1]}`).join(' · '); };
   const noteCount = () => { const n = data?.chatNotes; return n ? (n.once ? 1 : 0) + n.keep.filter((x) => x.on).length : 0; };
   function renderChat() {
     const sets = data.sets || [];
@@ -348,7 +349,7 @@ export function setup(ctx) {
         chip(chosen.length ? `묶음 ${chosen.length}개 사용 중` : '묶음 없음', chosen.length ? 'ok' : 'off'),
         chip(linked ? '다른 확장과 연결됨' : '연결 안 됨', linked ? 'ok' : 'off'),
         chip(len ? `분량 ${len.min}~${len.max}자` : '분량 안 정함', len ? 'ok' : ''),
-        chip(`사칭 방지 ${data.chatAgency ? '켜짐' : '꺼짐'}`, data.chatAgency ? 'ok' : ''),
+        stanceSum() ? chip(`연기 수위 ${stanceSum().split(' · ').length}개 정함`, 'ok') : chip('연기 수위 안 정함', ''),
         noteCount() ? chip(`연출 메모 ${noteCount()}개`, 'ok') : null,
       ]),
       el('div', { class: 'dmt-row' }, [btn('🎭 작업실 열기', () => studio.open()), el('span', { class: 'dmt-muted', text: '인물·설정을 대화·기억·로어북에서 만들기' })]),
@@ -438,17 +439,44 @@ export function setup(ctx) {
 
     root.append(fold('link', '연결 (시간·장소·인물)', linked ? `연결됨 · ${linkSum}` : linkSum, linkBody, { open: !linked, sumClass: linked ? 'dmt-sum-ok' : 'dmt-sum-off' }));
 
-    // 사칭 방지
-    const agency = el('input', { type: 'checkbox', checked: !!data.chatAgency, onchange: async (e) => {
-      const r = await call('setChat', { agency: e.target.checked });
-      if (done(r, r.chatAgency ? '이 채팅에서 사칭 방지를 넣습니다.' : '이 채팅에서 사칭 방지를 뺐습니다.')) data.chatAgency = r.chatAgency;
+    // 연기 수위: 사칭 · 세계 · 인물 · 유저 취급 (+ 모델별 보정)
+    const stc = data.chatStance || {};
+    const setStance = async (patch, done1) => {
+      const r = await call('setChat', { stance: patch });
+      if (done(r, done1)) data.chatStance = r.chatStance;
       render();
-    } });
-    root.append(fold('agency', '사칭 방지', data.chatAgency ? '켜짐 · 응답 직전에 넣는 중' : '꺼짐', [
-      el('label', { class: 'dmt-switch' }, [agency, el('span', { text: '이 채팅에서 사칭 방지 넣기' })]),
-      el('div', { class: 'dmt-muted', text: '켜면 매 응답마다 사용자 입력 바로 앞(맨 마지막)에 아래 규칙을 넣습니다. 모델이 사용자 캐릭터의 대사·생각·결정·행동을 대신 쓰지 못하게 다시 못 박습니다. 대신 쓰기(impersonate) 생성에는 넣지 않습니다. 프롬프트 미리보기에서는 「드라마투르그 · 사칭 방지」로 보입니다.' }),
-      el('textarea', { class: 'dmt-locked', readOnly: true, value: data.agencyPrompt || '', style: 'min-height:150px' }),
-    ], { sumClass: data.chatAgency ? 'dmt-sum-ok' : '' }));
+    };
+    const axisRow = (k) => {
+      const ax = STANCE_AXES[k];
+      const sel = el('select', { onchange: (e) => setStance({ [k]: e.target.value === '' ? null : Number(e.target.value) }, `${ax.label}: ${e.target.value === '' ? '안 씀' : ax.levels[Number(e.target.value) - 1]}`) },
+        [el('option', { value: '', text: '안 씀' }), ...ax.levels.map((l, i) => el('option', { value: String(i + 1), text: `${i + 1}. ${l}${i + 1 === ax.def ? ' (추천)' : ''}` }))]);
+      sel.value = stc[k] == null ? '' : String(stc[k]);
+      return el('div', { class: 'dmt-item', style: 'flex-wrap:wrap' }, [
+        el('b', { text: ax.label, style: 'min-width:150px' }), sel,
+        el('div', { class: 'dmt-muted', style: 'flex-basis:100%', text: stc[k] == null ? '넣지 않습니다(프리셋·카드에 맡김).' : ax.desc[stc[k] - 1] }),
+      ]);
+    };
+    const models = data.models || [];
+    const bias = data.modelBias || {};
+    const biasSel = (model, k) => {
+      const s2 = el('select', { onchange: async (e) => {
+        const cur2 = bias[model] || { world: 0, people: 0 };
+        const r = await call('setModelBias', { model, ...cur2, [k]: Number(e.target.value) });
+        if (done(r, `${model} 보정을 바꿨습니다.`)) data.modelBias = r.modelBias;
+        render();
+      } }, [-2, -1, 0, 1, 2].map((v) => el('option', { value: String(v), text: v > 0 ? `+${v}` : String(v) })));
+      s2.value = String(bias[model]?.[k] || 0);
+      return s2;
+    };
+    const biasRows = models.map((m) => el('div', { class: 'dmt-row' }, [el('span', { class: 'dmt-grow', style: 'font-size:12px', text: m }), el('span', { class: 'dmt-muted', text: '세계' }), biasSel(m, 'world'), el('span', { class: 'dmt-muted', text: '인물' }), biasSel(m, 'people')]));
+    root.append(fold('stance', '연기 수위', stanceSum() || '안 정함', [
+      el('div', { class: 'dmt-muted', text: '이 채팅에서 모델이 사용자 캐릭터를 얼마나 대신 쓰는지, 세계와 인물이 얼마나 가혹한지, 사용자 캐릭터를 얼마나 중심에 두는지 정합니다. 고른 축만 매 응답의 맨 마지막(사용자 입력 바로 앞)에 영문 지침으로 들어갑니다. 대신 쓰기(impersonate)에는 넣지 않습니다. 미리보기 이름은 「드라마투르그 · 연기 수위」.' }),
+      ...['imp', 'world', 'people', 'role'].map(axisRow),
+      el('div', { class: 'dmt-group' }, [el('b', { text: '모델별 보정' }), el('small', { text: '모델마다 기본 성향이 달라서, 같은 「중립」도 어떤 모델은 다정하게 굽니다. 그 모델을 쓸 때 세계·인물 단계를 이만큼 옮겨서 넣습니다(−는 더 가혹하게). 모든 채팅에 함께 적용됩니다.' })]),
+      ...(biasRows.length ? biasRows : [el('div', { class: 'dmt-empty', text: '연결 목록을 읽지 못했습니다.' })]),
+      el('details', {}, [el('summary', { class: 'dmt-muted', style: 'cursor:pointer', text: '들어가는 글 보기 (모델별 보정은 생성할 때 더함)' }),
+        el('textarea', { class: 'dmt-locked', readOnly: true, value: stancePrompt(effectiveStance(stc, null)) || '(넣는 글 없음)', style: 'min-height:200px' })]),
+    ], { sumClass: stanceSum() ? 'dmt-sum-ok' : '' }));
 
     // 판정
     const judg = el('input', { type: 'checkbox', checked: data.chatJudgment, onchange: async (e) => {

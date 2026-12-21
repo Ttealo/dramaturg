@@ -218,20 +218,46 @@ test('전개 점검: 진단 → 주고받기 → 연출 메모 1회·지속', as
   assert.equal((await s.run({ type: 'load', chatId: 'c1' }, 'me')).chatNotes.keep.length, 0);
 });
 
-test('사칭 방지: 켜면 맨 마지막(사용자 입력 바로 앞)에, 대신 쓰기에는 안 넣음', async () => {
-  const s = createService(fakeApi());
+test('연기 수위: 고른 축만, 맨 마지막, 모델별 보정, 0.4.2 사칭 방지 이어받기', async () => {
+  const api = fakeApi();
+  api.connections.list = async () => [{ id: 'cn1', name: '기본', model: 'model-a', is_default: true }, { id: 'cn2', name: '다른', model: 'model-b' }];
+  const s = createService(api);
   const hist = [{ role: 'system', content: 'sys' }, { role: 'assistant', content: 'a', __isChatHistory: true }, { role: 'user', content: 'hi', __isChatHistory: true, sourceMessageId: 'm1' }];
-  const ctx = { chatId: 'c1', userId: 'me', generationType: 'normal' };
-  assert.equal(await s.intercept(hist, ctx), hist, '꺼져 있으면 그대로');
-  const on = await s.run({ type: 'setChat', chatId: 'c1', agency: true }, 'me');
-  assert.equal(on.chatAgency, true);
+  const ctx = { chatId: 'c1', userId: 'me', generationType: 'normal', connectionId: 'cn2' };
+  assert.equal(await s.intercept(hist, ctx), hist, '안 정하면 그대로');
+  const on = await s.run({ type: 'setChat', chatId: 'c1', stance: { imp: 3, people: 3 } }, 'me');
+  assert.deepEqual(on.chatStance, { imp: 3, world: null, people: 3, role: null });
   await s.run({ type: 'noteAdd', chatId: 'c1', mode: 'keep', text: 'KEEP' }, 'me');
-  const r = await s.intercept(hist, ctx);
-  const at = r.messages.findIndex((m) => String(m.content).includes('<user_agency>'));
+  let r = await s.intercept(hist, ctx);
+  const at = r.messages.findIndex((m) => String(m.content).includes('<stance>'));
+  const txt = r.messages[at].content;
   assert.equal(r.messages[at + 1].content, 'hi', '사용자 입력 바로 앞');
-  assert.ok(r.messages.findIndex((m) => String(m.content).includes('KEEP')) < at, '연출 메모보다 뒤');
-  assert.ok(r.breakdown.some((b) => b.name === '드라마투르그 · 사칭 방지' && b.messageIndex === at));
-  assert.ok(!r.messages[at].content.includes('{{user}}'), '풀리지 않는 매크로를 쓰지 않음');
+  assert.ok(r.messages.findIndex((m) => String(m.content).includes('KEEP')) < at);
+  assert.ok(txt.includes('Level 3 · indirect') && txt.includes('<character_attitude>') && !txt.includes('<world_bias>') && !txt.includes('<user_role>'));
+  assert.ok(!txt.includes('{{user}}'));
+  assert.ok(r.breakdown.some((b) => b.name === '드라마투르그 · 연기 수위' && b.messageIndex === at));
+  // 모델별 보정: model-b의 인물 −2 → 중립(3)이 의심(1)로
+  const mb = await s.run({ type: 'setModelBias', model: 'model-b', world: 0, people: -2 }, 'me');
+  assert.deepEqual(mb.modelBias, { 'model-b': { world: 0, people: -2 } });
+  r = await s.intercept(hist, ctx);
+  assert.ok(r.messages.find((m) => String(m.content).includes('<stance>')).content.includes('Level 1 · suspicious'));
+  r = await s.intercept(hist, { ...ctx, connectionId: 'cn1' });
+  assert.ok(r.messages.find((m) => String(m.content).includes('<stance>')).content.includes('Level 3 · neutral'), '다른 모델엔 보정 없음');
+  // 유저 취급 모브, 세계 악몽
+  await s.run({ type: 'setChat', chatId: 'c1', stance: { world: 1, role: 4, imp: null } }, 'me');
+  const t2 = (await s.intercept(hist, ctx)).messages.find((m) => String(m.content).includes('<stance>')).content;
+  assert.ok(t2.includes('nightmare') && t2.includes('Background character') && !t2.includes('<user_portrayal>'));
   assert.equal(await s.intercept(hist, { ...ctx, generationType: 'impersonate' }), hist);
-  assert.equal((await s.run({ type: 'load', chatId: 'c1' }, 'me')).chatAgency, true);
+  const loaded = await s.run({ type: 'load', chatId: 'c1' }, 'me');
+  assert.deepEqual(loaded.models, ['model-a', 'model-b']);
+  assert.deepEqual(loaded.chatStance, { imp: null, world: 1, people: 3, role: 4 });
+  await s.run({ type: 'setModelBias', model: 'model-b', world: 0, people: 0 }, 'me');
+  assert.deepEqual((await s.run({ type: 'load', chatId: 'c1' }, 'me')).modelBias, {});
+});
+
+test('연기 수위: 0.4.2에서 사칭 방지를 켠 채팅은 간접 묘사로', async () => {
+  const api = fakeApi();
+  await api.userStorage.setJson('chats/c9.json', { judgment: false, sets: [], agency: true });
+  const s = createService(api);
+  assert.deepEqual((await s.run({ type: 'load', chatId: 'c9' }, 'me')).chatStance, { imp: 3, world: null, people: null, role: null });
 });

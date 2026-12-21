@@ -1,4 +1,4 @@
-import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta, AGENCY_PROMPT } from './core.js';
+import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta, normStance, effectiveStance, stancePrompt } from './core.js';
 import { createStudio } from './studio-service.js';
 import { notePrompt, NOTE_MAX } from './studio.js';
 
@@ -84,7 +84,7 @@ export function createService(api) {
       sets: Array.isArray(raw?.sets) ? raw.sets.filter(validId) : [],
       length: normLength(raw?.length),
       notes: normNotes(raw?.notes),
-      agency: raw?.agency === true,
+      stance: normStance(raw?.stance, raw?.agency),
     };
     c.enabled.set(chatId, rec);
     return rec;
@@ -179,6 +179,22 @@ export function createService(api) {
     content: typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p?.text || '').join('') : '',
   }));
 
+  // 연결 → 모델 이름(모델별 보정용). 1분 동안 기억한다.
+  const connCache = new Map();
+  async function connectionsOf(user) {
+    const hit = connCache.get(user);
+    if (hit && Date.now() - hit.at < 60000) return hit.list;
+    let list = [];
+    try { list = ((await api.connections?.list?.(user)) || []).map((x) => ({ id: x.id, name: x.name, model: String(x.model || ''), isDefault: !!x.is_default })); } catch {}
+    connCache.set(user, { at: Date.now(), list });
+    return list;
+  }
+  async function modelOf(connectionId, user) {
+    const list = await connectionsOf(user);
+    const x = list.find((k) => k.id === connectionId) || (!connectionId && list.find((k) => k.isDefault));
+    return x?.model || '';
+  }
+
   // 인터셉터 -----------------------------------------------------------------
   async function intercept(messages, context) {
     try {
@@ -191,7 +207,8 @@ export function createService(api) {
       const c = await userCache(user);
       const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
       const hasNotes = !!rec.notes.once || rec.notes.keep.some((x) => x.on);
-      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !rec.agency) return messages;
+      const hasStance = Object.values(rec.stance).some((v) => v != null);
+      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance) return messages;
       let list = Array.isArray(messages) ? messages : [];
       // 상태 읽기: 자르기 전 대화 기록으로 채팅 메타데이터를 맞춘다(뒤에 도는 다른 확장이 읽음).
       if (active.some((x) => x.read) && !context.isDryRun) {
@@ -263,12 +280,14 @@ export function createService(api) {
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 분량' });
       }
-      // 사칭 방지: 사용자 입력 바로 앞, 맨 마지막에(모델이 응답 직전에 읽도록)
-      if (rec.agency) {
-        const r = injectJudgment(list, AGENCY_PROMPT);
+      // 연기 수위(사칭·세계·인물·유저 취급): 사용자 입력 바로 앞, 맨 마지막에. 세계·인물은 모델별 보정을 더한다.
+      if (hasStance) {
+        const model = await modelOf(context.connectionId, user);
+        const st = effectiveStance(rec.stance, model ? c.settings.modelBias[model] : null);
+        const r = injectJudgment(list, stancePrompt(st));
         list = r.messages;
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
-        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 사칭 방지' });
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 연기 수위' });
       }
       return breakdown.length ? { messages: list, breakdown } : list;
     } catch (error) {
@@ -299,16 +318,17 @@ export function createService(api) {
     switch (payload.type) {
       case 'load': {
         const c = await userCache(user);
+        const conns = await connectionsOf(user);
         const out = { judgment: c.settings.judgment, defaultJudgment: DEFAULT_JUDGMENT, chatJudgment: false, preset: null, blocks: [], excluded: [],
-          ...library(c), files: c.settings.files, ledgerKeep: c.settings.ledgerKeep, chatSets: [] };
+          ...library(c), files: c.settings.files, ledgerKeep: c.settings.ledgerKeep, chatSets: [],
+          modelBias: c.settings.modelBias, models: [...new Set(conns.map((x) => x.model).filter(Boolean))], connections: conns };
         if (!validId(chatId)) return out;
         const rec = await chatRec(chatId, user);
         out.chatJudgment = rec.judgment;
         out.chatSets = rec.sets.filter((id) => c.sets.has(id));
         out.chatLength = rec.length;
         out.chatNotes = rec.notes;
-        out.chatAgency = rec.agency;
-        out.agencyPrompt = AGENCY_PROMPT;
+        out.chatStance = rec.stance;
         try { out.chatState = (await api.chats?.get?.(chatId, user))?.metadata?.dramaturg || null; } catch { out.chatState = null; }
         try {
           const active = await api.presets.getActive(chatId, user);
@@ -350,7 +370,7 @@ export function createService(api) {
         const c = await userCache(user);
         const patch = {};
         if (typeof payload.judgment === 'boolean') patch.judgment = payload.judgment;
-        if (typeof payload.agency === 'boolean') patch.agency = payload.agency;
+        if (payload.stance && typeof payload.stance === 'object') patch.stance = normStance({ ...(await chatRec(chatId, user)).stance, ...payload.stance });
         if (Array.isArray(payload.sets)) patch.sets = [...new Set(payload.sets.filter((id) => validId(id) && c.sets.has(id)))];
         if ('length' in payload) {
           if (payload.length == null) patch.length = null;
@@ -363,7 +383,7 @@ export function createService(api) {
         const rec = await saveChatRec(chatId, user, patch);
         let chatState = null;
         if ('sets' in patch) { try { chatState = await syncMeta(chatId, user); } catch {} }
-        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatAgency: rec.agency, ...('sets' in patch ? { chatState } : {}) };
+        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatStance: rec.stance, ...('sets' in patch ? { chatState } : {}) };
       }
       case 'setExclude': {
         const pid = payload.presetId;
@@ -472,6 +492,17 @@ export function createService(api) {
           guides: (src.guides || []).map((g) => ({ ...g, id: undefined })),
         };
         return run({ type: 'saveSet', set }, user);
+      }
+      case 'setModelBias': {
+        // 모델마다 세계·인물 편향 보정(−2~+2). 둘 다 0이면 지운다.
+        const model = String(payload.model || '').slice(0, 200);
+        if (!model) throw new Error('모델이 없습니다.');
+        const c = await userCache(user);
+        const cl = (v) => Math.max(-2, Math.min(2, Math.round(Number(v) || 0)));
+        const next = { ...c.settings.modelBias };
+        const b = { world: cl(payload.world), people: cl(payload.people) };
+        if (b.world || b.people) next[model] = b; else delete next[model];
+        return { modelBias: (await saveSettings(user, { modelBias: next })).modelBias };
       }
       case 'setLedgerKeep': {
         const n = Math.max(0, Math.min(50, Math.floor(Number(payload.keep))));
@@ -637,6 +668,15 @@ function cleanSet(x) {
   };
 }
 
+function cleanBias(m) {
+  const out = {};
+  for (const [k, v] of Object.entries(m && typeof m === 'object' ? m : {})) {
+    const cl = (x) => Math.max(-2, Math.min(2, Math.round(Number(x) || 0)));
+    const b = { world: cl(v?.world), people: cl(v?.people) };
+    if (k && (b.world || b.people)) out[String(k).slice(0, 200)] = b;
+  }
+  return out;
+}
 function cleanSettings(s) {
   const exclude = {};
   for (const [k, v] of Object.entries(s?.exclude || {})) if (Array.isArray(v)) exclude[k] = v.filter((x) => typeof x === 'string');
@@ -648,5 +688,6 @@ function cleanSettings(s) {
     judgment: typeof s?.judgment === 'string' && s.judgment.trim() ? s.judgment : null,
     exclude, files, sets: ids(s?.sets), jsx: ids(s?.jsx),
     ledgerKeep: Number.isFinite(keep) && keep >= 0 ? Math.min(50, Math.floor(keep)) : 5,
+    modelBias: cleanBias(s?.modelBias),
   };
 }

@@ -471,18 +471,84 @@ export function stateMeta(read, st, prevCast = []) {
   };
 }
 
-// ── 사칭 방지: 사용자 캐릭터의 영역을 응답 직전에 다시 못 박는다 ──────────────────
-// 인터셉터 뒤에는 매크로가 풀리지 않으므로 {{user}} 대신 「사용자 턴을 쓰는 인물」로 가리킨다.
-export const AGENCY_PROMPT = `<user_agency>
-[U] = the user's character, the one written in the user turns. Only the user writes [U]. You run every other character, the world, events and outcomes.
-[U] domain = dialogue + thoughts + emotions + intentions + judgments + decisions + voluntary actions + time skips
-allowed_on_U = physical results of actions and events + involuntary bodily reflexes (flinch, sharp breath, trembling, coughing)
-- You may use anything stated in or directly implied by [U]'s latest input, including the mood it shows.
-- Do not describe how something feels to [U] (pain, warmth, fear, attraction) unless the input states it, a sexual scene is in progress, or an established in-story effect is pressing on [U]. Even then, show the pressure, never [U]'s response to it.
-- NEVER write [U]'s dialogue, thoughts, decisions, or voluntary actions that the input does not support.
-- Do not extend [U]'s declared action beyond its natural completion. Stop where [U] can react.
-- Characters may read [U] from visible cues in their own words. Their reading can be wrong and never becomes fact.
-</user_agency>`;
+// ── 연기 수위: 사칭 · 세계 · 인물 · 유저 취급 ─────────────────────────────────────
+// 응답 직전에 한 덩이로 넣는다. 인터셉터 뒤에는 매크로가 풀리지 않으므로 {{user}} 대신 [U]로 가리킨다.
+export const STANCE_AXES = {
+  imp: { label: '사칭(내 캐릭터 대신하기)', levels: ['완전 금지', '확정 묘사', '간접 묘사', '제한적 추론', '자유 추론'], def: 3,
+    desc: ['유저의 새 행동·외형·반응·내면 묘사를 전혀 쓰지 않음', '입력했거나 이미 확정된 외형·자세·위치·행동만', '외부 사건이 유저에게 미치는 영향과 NPC의 관찰·해석까지(추천 기본값)', '맥락상 뒷받침되는 비자발적 반응·표정·신체 변화까지 추론', '감정·생각·자발적 행동·대사까지 AI가 추론해 씀'] },
+  world: { label: '세계 편향', levels: ['악몽', '부정', '중립', '호감', '긍정'], def: 3,
+    desc: ['약탈적인 세계: 불운이 겹치고 도움엔 대가와 함정, 결과를 누그러뜨리지 않음', '가혹하고 무심함: 자원 부족, 공짜 없음, 실수의 대가가 오래감', '현실적·무심: 원인대로 결과, 위로도 지어낸 고난도 없음', '조금 너그러움: 작은 행운, 회복할 수 있는 좌절', '따뜻하고 관대함: 노력이 보답받고 갈등은 희망 쪽으로 풀림'] },
+  people: { label: '인물 태도', levels: ['부정(의심 MAX)', '부정(경계)', '중립', '호감', '긍정'], def: 3,
+    desc: ['기본이 불신: 숨은 의도를 의심하고 증거·대가를 요구, 신뢰는 천천히 쌓이고 한 번에 무너짐', '경계: 예의는 있지만 조심, 대가를 기대하고 먼저 시험해 봄', '각자 이익·기분·역할대로, 기본적으로 감탄하지 않고 반대도 함', '호의: 선의로 해석하고 쉽게 도움, 자기 의견·한계는 유지', '쉽게 좋아함: 환영·지지·신뢰, 그래도 굽신대지는 않음'] },
+  role: { label: '유저 취급', levels: ['주인공', '메인 캐릭터', '조연', '모브'], def: 1,
+    desc: ['줄거리가 유저의 선택을 중심으로 돌아감', '여러 주요 인물 중 하나, 무대를 나눠 씀', '다른 사람들의 이야기 속 조연, 큰 사건에선 구경꾼일 때가 많음', '세계 속 평범한 누군가: 대부분 알아보지 않고 중요한 일은 다른 데서 벌어짐'] },
+};
+
+const IMP_TEXT = [
+  `Level 1 · no portrayal: write nothing new about [U] — no actions, appearance, position, reactions, sensations or inner state. Show only the world, events and other characters; [U] may be absent from the prose.
+e.g. A white flash floods the corridor. Someone screams in the distance.`,
+  `Level 2 · confirmed only: describe [U] only through what the user's input states or what is already established (appearance, posture, position, declared actions). Add no reactions, expressions or inner states.
+e.g. White light pours down at the feet of [U], standing in the corridor.`,
+  `Level 3 · indirect: besides confirmed facts, show how outside events reach [U] and how other characters observe and interpret [U]. Their reading is their own and may be wrong; never state [U]'s reactions, feelings or thoughts as fact.
+e.g. The flash swallows [U]'s figure for a moment. The man, guessing [U] must be startled too, reaches out.`,
+  `Level 4 · limited inference: you may also write [U]'s involuntary reactions — reflexes, expressions, bodily changes — when the context clearly supports them. Never write [U]'s dialogue, decisions, voluntary actions or thoughts.
+e.g. At the sudden flash, [U]'s eyelids snap shut on reflex. The man reaches out.`,
+  `Level 5 · free inference: you may infer and write [U]'s emotions, thoughts, voluntary actions and dialogue when it serves the scene. Stay consistent with the user's past inputs and leave major decisions to the user.
+e.g. [U] squeezes their eyes shut and steps back on instinct, then whirls around, sure someone is attacking.`,
+];
+const WORLD_TEXT = [
+  'Level 1 · nightmare: the world is predatory. Misfortune compounds, help has a price and a hook, institutions exploit, opportunities hide traps, and safety never lasts. Consequences stay ugly and are not softened. Play fair: harm follows causes in the story, not spite.',
+  'Level 2 · harsh: the world is harsh and indifferent. Resources are scarce, things go wrong when given the chance, nothing comes free, and mistakes leave lasting costs. Mercies are rare and earned.',
+  'Level 3 · neutral: the world is realistic and indifferent. Outcomes follow causes, luck cuts both ways, costs and rewards are proportionate. Do not soften results to comfort, and do not invent hardship for drama.',
+  'Level 4 · kind: the world leans gentle. Small lucky breaks happen, help is there when sought, and setbacks are recoverable. Danger stays real where the story has established it.',
+  'Level 5 · warm: the world is warm and generous. Coincidences favor good intentions, communities support one another, and effort tends to pay off. Keep conflict, but let it resolve toward hope.',
+];
+const PEOPLE_TEXT = [
+  'Level 1 · suspicious: characters distrust [U] by default. They assume hidden motives, check claims, withhold information, demand proof or leverage before helping, and remember slights. Trust is earned slowly through repeated actions and lost at once. Show it in behavior, not cartoon cruelty.',
+  'Level 2 · wary: characters are guarded with [U]. Polite but cautious, they share little, expect something in return, and test [U] before committing. They agree slowly and push back or refuse when it suits them.',
+  'Level 3 · neutral: characters treat [U] as they would anyone in [U]\'s position, by their own interests, mood and role. They agree only when it makes sense for them, disagree openly, and are not impressed by default.',
+  'Level 4 · friendly: characters are open toward [U]. They give the benefit of the doubt, help when it costs them little and warm up quickly, while keeping their own opinions, limits and goals.',
+  'Level 5 · warm: characters like [U] readily. Welcoming, supportive and quick to trust, they go out of their way for [U], while staying true to their personalities and never becoming servile.',
+];
+const ROLE_TEXT = [
+  'Protagonist: [U] is the protagonist. The plot turns on [U]\'s choices, and key events, revelations and attention gravitate to [U]. The world still keeps its own logic, and [U] has no plot armor the story has not earned.',
+  'Main character: [U] is one of several main characters, not the center. Other leads have their own arcs and important scenes; the plot does not wait for [U]. [U]\'s choices matter but share the stage.',
+  'Supporting character: [U] is a supporting character in a story about other people. Events are driven by others\' goals and conflicts; [U] is noticed when relevant, helps or hinders, and is often a bystander to bigger plots.',
+  'Background character: [U] is an ordinary nobody in this world. Most people do not notice, remember or care about [U] unless given a concrete reason; important events happen elsewhere and reach [U] secondhand. Any significance must be earned through actions over time.',
+];
+
+export const clampLevel = (axis, v) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.max(1, Math.min(STANCE_AXES[axis].levels.length, n)) : null;
+};
+export function normStance(s, legacyAgency = false) {
+  const out = {};
+  for (const k of Object.keys(STANCE_AXES)) out[k] = s?.[k] == null ? null : clampLevel(k, s[k]);
+  if (out.imp == null && legacyAgency === true && !(s && 'imp' in s)) out.imp = STANCE_AXES.imp.def; // 0.4.2의 사칭 방지 켬 → 간접 묘사
+  return out;
+}
+
+// 모델 보정(−2~+2)을 세계·인물에만 더한다. 값이 없으면 그 축은 넣지 않는다.
+export function effectiveStance(stance, bias) {
+  const out = { ...stance };
+  for (const k of ['world', 'people']) if (out[k] != null && bias?.[k]) out[k] = clampLevel(k, out[k] + Number(bias[k]));
+  return out;
+}
+
+export function stancePrompt(st) {
+  const parts = [];
+  if (st.imp != null) {
+    parts.push(`[U] = the user's character, the one written in the user turns. You run every other character, the world, events and outcomes.
+<user_portrayal>
+${IMP_TEXT[st.imp - 1]}${st.imp < 5 ? '\n- Never write [U]\'s dialogue. Do not extend [U]\'s declared action beyond its natural completion. End where [U] can react.' : ''}
+</user_portrayal>`);
+  } else parts.push('[U] = the user\'s character, the one written in the user turns.');
+  if (st.world != null) parts.push(`<world_bias>\nHow events, luck, institutions and circumstances treat everyone in the story.\n${WORLD_TEXT[st.world - 1]}\n</world_bias>`);
+  if (st.people != null) parts.push(`<character_attitude>\nThe baseline stance other characters take toward [U] before any history between them. A character's card, established relationship and story events come first; move away from this baseline only through what happens.\n${PEOPLE_TEXT[st.people - 1]}${st.people <= 3 ? '\n- Do not flatter, therapize or give in to [U] just to keep things pleasant.' : ''}\n</character_attitude>`);
+  if (st.role != null) parts.push(`<user_role>\nHow central [U] is to the story. The narration still follows [U]'s point of view.\n${ROLE_TEXT[st.role - 1]}${st.role >= 2 ? '\n- Other characters pursue their own goals off-screen, and scenes may involve matters that have nothing to do with [U].' : ''}\n</user_role>`);
+  if (st.imp == null && st.world == null && st.people == null && st.role == null) return '';
+  return `<stance>\n${parts.join('\n')}\n</stance>`;
+}
 
 // 드라마투르그 작업실 · 순수 함수(지침 기본값, 재료 글, 프롬프트, 응답 읽기). 앱 API는 쓰지 않는다.
 
@@ -1186,7 +1252,7 @@ export function createService(api) {
       sets: Array.isArray(raw?.sets) ? raw.sets.filter(validId) : [],
       length: normLength(raw?.length),
       notes: normNotes(raw?.notes),
-      agency: raw?.agency === true,
+      stance: normStance(raw?.stance, raw?.agency),
     };
     c.enabled.set(chatId, rec);
     return rec;
@@ -1281,6 +1347,22 @@ export function createService(api) {
     content: typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map((p) => p?.text || '').join('') : '',
   }));
 
+  // 연결 → 모델 이름(모델별 보정용). 1분 동안 기억한다.
+  const connCache = new Map();
+  async function connectionsOf(user) {
+    const hit = connCache.get(user);
+    if (hit && Date.now() - hit.at < 60000) return hit.list;
+    let list = [];
+    try { list = ((await api.connections?.list?.(user)) || []).map((x) => ({ id: x.id, name: x.name, model: String(x.model || ''), isDefault: !!x.is_default })); } catch {}
+    connCache.set(user, { at: Date.now(), list });
+    return list;
+  }
+  async function modelOf(connectionId, user) {
+    const list = await connectionsOf(user);
+    const x = list.find((k) => k.id === connectionId) || (!connectionId && list.find((k) => k.isDefault));
+    return x?.model || '';
+  }
+
   // 인터셉터 -----------------------------------------------------------------
   async function intercept(messages, context) {
     try {
@@ -1293,7 +1375,8 @@ export function createService(api) {
       const c = await userCache(user);
       const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
       const hasNotes = !!rec.notes.once || rec.notes.keep.some((x) => x.on);
-      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !rec.agency) return messages;
+      const hasStance = Object.values(rec.stance).some((v) => v != null);
+      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance) return messages;
       let list = Array.isArray(messages) ? messages : [];
       // 상태 읽기: 자르기 전 대화 기록으로 채팅 메타데이터를 맞춘다(뒤에 도는 다른 확장이 읽음).
       if (active.some((x) => x.read) && !context.isDryRun) {
@@ -1365,12 +1448,14 @@ export function createService(api) {
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 분량' });
       }
-      // 사칭 방지: 사용자 입력 바로 앞, 맨 마지막에(모델이 응답 직전에 읽도록)
-      if (rec.agency) {
-        const r = injectJudgment(list, AGENCY_PROMPT);
+      // 연기 수위(사칭·세계·인물·유저 취급): 사용자 입력 바로 앞, 맨 마지막에. 세계·인물은 모델별 보정을 더한다.
+      if (hasStance) {
+        const model = await modelOf(context.connectionId, user);
+        const st = effectiveStance(rec.stance, model ? c.settings.modelBias[model] : null);
+        const r = injectJudgment(list, stancePrompt(st));
         list = r.messages;
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
-        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 사칭 방지' });
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 연기 수위' });
       }
       return breakdown.length ? { messages: list, breakdown } : list;
     } catch (error) {
@@ -1401,16 +1486,17 @@ export function createService(api) {
     switch (payload.type) {
       case 'load': {
         const c = await userCache(user);
+        const conns = await connectionsOf(user);
         const out = { judgment: c.settings.judgment, defaultJudgment: DEFAULT_JUDGMENT, chatJudgment: false, preset: null, blocks: [], excluded: [],
-          ...library(c), files: c.settings.files, ledgerKeep: c.settings.ledgerKeep, chatSets: [] };
+          ...library(c), files: c.settings.files, ledgerKeep: c.settings.ledgerKeep, chatSets: [],
+          modelBias: c.settings.modelBias, models: [...new Set(conns.map((x) => x.model).filter(Boolean))], connections: conns };
         if (!validId(chatId)) return out;
         const rec = await chatRec(chatId, user);
         out.chatJudgment = rec.judgment;
         out.chatSets = rec.sets.filter((id) => c.sets.has(id));
         out.chatLength = rec.length;
         out.chatNotes = rec.notes;
-        out.chatAgency = rec.agency;
-        out.agencyPrompt = AGENCY_PROMPT;
+        out.chatStance = rec.stance;
         try { out.chatState = (await api.chats?.get?.(chatId, user))?.metadata?.dramaturg || null; } catch { out.chatState = null; }
         try {
           const active = await api.presets.getActive(chatId, user);
@@ -1452,7 +1538,7 @@ export function createService(api) {
         const c = await userCache(user);
         const patch = {};
         if (typeof payload.judgment === 'boolean') patch.judgment = payload.judgment;
-        if (typeof payload.agency === 'boolean') patch.agency = payload.agency;
+        if (payload.stance && typeof payload.stance === 'object') patch.stance = normStance({ ...(await chatRec(chatId, user)).stance, ...payload.stance });
         if (Array.isArray(payload.sets)) patch.sets = [...new Set(payload.sets.filter((id) => validId(id) && c.sets.has(id)))];
         if ('length' in payload) {
           if (payload.length == null) patch.length = null;
@@ -1465,7 +1551,7 @@ export function createService(api) {
         const rec = await saveChatRec(chatId, user, patch);
         let chatState = null;
         if ('sets' in patch) { try { chatState = await syncMeta(chatId, user); } catch {} }
-        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatAgency: rec.agency, ...('sets' in patch ? { chatState } : {}) };
+        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatStance: rec.stance, ...('sets' in patch ? { chatState } : {}) };
       }
       case 'setExclude': {
         const pid = payload.presetId;
@@ -1574,6 +1660,17 @@ export function createService(api) {
           guides: (src.guides || []).map((g) => ({ ...g, id: undefined })),
         };
         return run({ type: 'saveSet', set }, user);
+      }
+      case 'setModelBias': {
+        // 모델마다 세계·인물 편향 보정(−2~+2). 둘 다 0이면 지운다.
+        const model = String(payload.model || '').slice(0, 200);
+        if (!model) throw new Error('모델이 없습니다.');
+        const c = await userCache(user);
+        const cl = (v) => Math.max(-2, Math.min(2, Math.round(Number(v) || 0)));
+        const next = { ...c.settings.modelBias };
+        const b = { world: cl(payload.world), people: cl(payload.people) };
+        if (b.world || b.people) next[model] = b; else delete next[model];
+        return { modelBias: (await saveSettings(user, { modelBias: next })).modelBias };
       }
       case 'setLedgerKeep': {
         const n = Math.max(0, Math.min(50, Math.floor(Number(payload.keep))));
@@ -1739,6 +1836,15 @@ function cleanSet(x) {
   };
 }
 
+function cleanBias(m) {
+  const out = {};
+  for (const [k, v] of Object.entries(m && typeof m === 'object' ? m : {})) {
+    const cl = (x) => Math.max(-2, Math.min(2, Math.round(Number(x) || 0)));
+    const b = { world: cl(v?.world), people: cl(v?.people) };
+    if (k && (b.world || b.people)) out[String(k).slice(0, 200)] = b;
+  }
+  return out;
+}
 function cleanSettings(s) {
   const exclude = {};
   for (const [k, v] of Object.entries(s?.exclude || {})) if (Array.isArray(v)) exclude[k] = v.filter((x) => typeof x === 'string');
@@ -1750,6 +1856,7 @@ function cleanSettings(s) {
     judgment: typeof s?.judgment === 'string' && s.judgment.trim() ? s.judgment : null,
     exclude, files, sets: ids(s?.sets), jsx: ids(s?.jsx),
     ledgerKeep: Number.isFinite(keep) && keep >= 0 ? Math.min(50, Math.floor(keep)) : 5,
+    modelBias: cleanBias(s?.modelBias),
   };
 }
 
