@@ -354,3 +354,22 @@ test('전개 점검: 메모의 {{user}}는 말로 바꿔 넣고, 로어북 항�
   // 1회·지속 메모는 그대로
   assert.equal((await s.run({ type: 'load', chatId: 'c1' }, 'me')).chatNotes.once, null);
 });
+
+test('작업실 멈추기: 도는 호출을 취소하고 작업은 그대로 둔다', async () => {
+  const api = fakeApi();
+  let seen = null;
+  api.generate.quiet = (req) => new Promise((res, rej) => {
+    seen = req.signal;
+    req.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+  });
+  const s = createService(api);
+  const { session } = await s.run({ type: 'studioNew', chatId: 'c1', edits: { target: '미나', materials: { recent: { mode: 'none' }, memory: { on: false }, books: {} } } }, 'me');
+  const p = s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'draft' }, 'me');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(seen && !seen.aborted, '신호가 모델 호출에 넘어감');
+  assert.deepEqual(await s.run({ type: 'studioStop', chatId: 'c1', id: session.id }, 'me'), { stopped: true });
+  await assert.rejects(p, /멈췄습니다/);
+  const after = await s.run({ type: 'studioGet', chatId: 'c1', id: session.id }, 'me');
+  assert.equal(after.session.draft, null, '초안은 그대로(없음)');
+  assert.deepEqual(await s.run({ type: 'studioStop', chatId: 'c1', id: session.id }, 'me'), { stopped: false }, '도는 게 없으면 false');
+});

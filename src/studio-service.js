@@ -137,9 +137,16 @@ export function createStudio(api, host = {}) {
   }
 
   // 모델 호출 -----------------------------------------------------------------
+  // 멈추기: 도는 호출마다 AbortController를 둔다(사용자·채팅·작업별). 신호는 세션 객체에 붙여 넘긴다(저장되지 않음).
+  const running = new Map();
+  const signals = new WeakMap();
+  const runKey = (user, chatId, id) => `${user}:${chatId}:${id}`;
+  const STOPPED = '멈췄습니다. 아무것도 바뀌지 않았습니다.';
   async function callModel(s, messages, user) {
     const req = { type: 'quiet', messages };
     if (s.connectionId) req.connection_id = s.connectionId;
+    const signal = signals.get(s);
+    if (signal) req.signal = signal;
     const r = await api.generate.quiet({ ...req, userId: user });
     const text = typeof r === 'string' ? r : r?.content ?? '';
     if (!String(text).trim()) throw new Error('모델 응답이 비었습니다.');
@@ -360,9 +367,29 @@ export function createStudio(api, host = {}) {
       case 'studioRun': {
         needChat();
         const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
-        const r = await runStep(chatId, s, payload.step, payload, user);
+        const key = runKey(user, chatId, s.id);
+        running.get(key)?.abort();
+        const ctl = new AbortController();
+        running.set(key, ctl);
+        signals.set(s, ctl.signal);
+        let r;
+        try {
+          r = await runStep(chatId, s, payload.step, payload, user);
+          if (ctl.signal.aborted) throw new Error(STOPPED);
+        } catch (e) {
+          if (ctl.signal.aborted || e?.name === 'AbortError') throw new Error(STOPPED);
+          throw e;
+        } finally {
+          if (running.get(key) === ctl) running.delete(key);
+        }
         await saveSession(chatId, s, user);
         return { ...r, sessions: await listSessions(chatId, user) };
+      }
+      case 'studioStop': {
+        needChat();
+        const ctl = running.get(runKey(user, chatId, String(payload.id || '')));
+        if (ctl) ctl.abort();
+        return { stopped: !!ctl };
       }
       case 'studioSave': {
         needChat();

@@ -757,7 +757,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
     say(''); render();
     const r = await call('studioRun', { id: s.id, step, edits: editsOf(s), ...extra });
     busy = '';
-    if (!r.ok) { say(`모델 호출이 실패했습니다: ${r.error}`, true); if (step === 'draft' || (step === 'diagnose' && !s.diag) || (step === 'propose' && !s.proposal)) view = 1; render(); return null; }
+    if (!r.ok) { const stopped = String(r.error || '').startsWith('멈췄습니다'); say(stopped ? r.error : `모델 호출이 실패했습니다: ${r.error}`, !stopped); if (step === 'draft' || (step === 'diagnose' && !s.diag) || (step === 'propose' && !s.proposal)) view = 1; render(); return null; }
     if (step === 'diagnose' || step === 'talk' || step === 'propose') {
       sess = r.session;
       view = step === 'talk' ? 3 : 2;
@@ -822,7 +822,7 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
     if (msg) stAdd(body, stEl('div', { class: `dst-msg ${msg.err ? 'err' : 'ok'}`, text: msg.text }));
 
     const foot = stEl('div', { class: 'dst-foot' });
-    if (busy) { stAdd(body, stEl('div', { class: 'dst-big' }, [stEl('div', { text: '⏳' }), stEl('div', { text: busy }), stEl('div', { class: 'dst-mu', text: '응답이 오면 다음 단계로 넘어갑니다. 패널을 닫아도 계속됩니다.' })])); stAdd(foot, stEl('span', { class: 'dst-mu', text: '모델 응답 기다리는 중…' })); root.append(foot); return; }
+    if (busy) { stAdd(body, stEl('div', { class: 'dst-big' }, [stEl('div', { text: '⏳' }), stEl('div', { text: busy }), stEl('div', { class: 'dst-mu', text: '응답이 오면 다음 단계로 넘어갑니다. 패널을 닫아도 계속됩니다. 「멈추기」를 누르면 이 호출을 취소하고 작업은 그대로 둡니다.' })])); stAdd(foot, stEl('span', { class: 'dst-mu', text: '모델 응답 기다리는 중…' }), stBtn('멈추기', async (e) => { e.target.disabled = true; e.target.textContent = '멈추는 중…'; const sid = sess?.id; if (sid) await call('studioStop', { id: sid }); }, { title: '이 호출을 취소합니다. 받은 것은 버리고 작업은 그대로 둡니다.' })); root.append(foot); return; }
     if (isTune) [viewTuneTarget, viewTuneProposal, viewTuneTalk, viewTuneApply][view - 1](body, foot, s);
     else if (view === 1) viewMaterials(body, foot, s);
     else if (isCheck && view === 2) viewDiag(body, foot, s);
