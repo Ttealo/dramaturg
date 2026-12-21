@@ -1,4 +1,4 @@
-import { DEFAULT_STUDIO_GUIDES, STUDIO_MAX_MATERIAL, STUDIO_MAX_SESSIONS, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normOptions, normDraft, mesExample, personEntryText } from './studio.js';
+import { DEFAULT_STUDIO_GUIDES, STUDIO_MAX_MATERIAL, STUDIO_MAX_SESSIONS, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normOptions, normDraft, normFinal, mesExample, personEntryText } from './studio.js';
 
 // 드라마투르그 작업실 · 백엔드. 재료 모으기, 세션 저장, 모델 호출(버튼 누를 때만), 카드·로어북 저장.
 export function createStudio(api) {
@@ -10,9 +10,11 @@ export function createStudio(api) {
   // 설정: 도구별 고친 지침(없으면 기본), 기본 연결
   async function settings(user) {
     const s = await get('studio/settings.json', user, {});
-    return { guides: { person: s?.guides?.person ?? null, setting: s?.guides?.setting ?? null }, connectionId: String(s?.connectionId || '') };
+    const guides = {};
+    for (const k of Object.keys(DEFAULT_STUDIO_GUIDES)) guides[k] = s?.guides?.[k] ?? null;
+    return { guides, connectionId: String(s?.connectionId || '') };
   }
-  const guideOf = (s, kind) => s.guides[kind] || DEFAULT_STUDIO_GUIDES[kind] || DEFAULT_STUDIO_GUIDES.person;
+  const guideOf = (s, key) => s.guides[key] || DEFAULT_STUDIO_GUIDES[key] || DEFAULT_STUDIO_GUIDES.person;
 
   // 세션 ----------------------------------------------------------------------
   const indexPath = (chatId) => `studio/chats/${chatId}/index.json`;
@@ -49,6 +51,8 @@ export function createStudio(api) {
     if (Number.isInteger(e.stage)) s.stage = Math.max(1, Math.min(5, e.stage));
     if (e.draft) s.draft = normDraft(s.kind, e.draft);
     if (Array.isArray(e.facts)) s.facts = normResult(s.kind, { facts: e.facts }).facts;
+    if (e.final && typeof e.final === 'object') s.final = normFinal(s.kind, e.final);
+    if ('finalDialogue' in e) s.finalDialogue = !!e.finalDialogue;
     if (Array.isArray(e.qa)) s.qa = e.qa.slice(0, 60).map((x) => ({ q: String(x.q || '').slice(0, 500), a: String(x.a || '').slice(0, 4000), skipped: !!x.skipped }));
     return s;
   }
@@ -163,6 +167,15 @@ export function createStudio(api) {
       s.qa = [...answered, ...out.questions.filter((q) => !asked.has(q)).map((q) => ({ q, a: '', skipped: false }))];
       return { session: s, sentChars: sent(messages) };
     }
+    if (step === 'compress') {
+      if (!s.draft) throw new Error('초안이 아직 없습니다.');
+      const messages = studioPrompt({ kind: s.kind, guide: guideOf(st, s.kind === 'setting' ? 'settingFinal' : 'personFinal'), step, target: s.target, session: s, dialogue: !!s.finalDialogue });
+      const out = normFinal(s.kind, parseStudioJson(await callModel(s, messages, user)));
+      if (!out.name) out.name = s.draft.name;
+      if (s.kind === 'setting' && !out.keys.length) out.keys = s.draft.keys || [];
+      s.final = out; s.finalDraft = JSON.stringify(s.draft); s.stage = 5;
+      return { session: s, sentChars: sent(messages) };
+    }
     if (step === 'suggest' || step === 'enhance') {
       const messages = studioPrompt({ kind: s.kind, guide, step, target: s.target, session: s, question: String(extra.question || ''), answer: String(extra.answer || '') });
       return { session: s, options: normOptions(parseStudioJson(await callModel(s, messages, user))), sentChars: sent(messages) };
@@ -172,12 +185,13 @@ export function createStudio(api) {
 
   // 저장 ----------------------------------------------------------------------
   async function saveResult(s, dest, user) {
-    const d = s.draft;
-    if (!d?.name) throw new Error('이름이 비었습니다.');
+    const d = s.final;
+    if (!d) throw new Error('압축본이 없습니다. 「압축본 만들기」를 먼저 눌러 주세요.');
+    if (!d.name) throw new Error('이름이 비었습니다.');
     let bookId = String(dest.bookId || '');
     if (dest.to === 'card') {
       if (s.kind !== 'person') throw new Error('설정은 캐릭터 카드로 저장하지 않습니다.');
-      const ch = await api.characters.create({ name: d.name, description: d.description, personality: d.personality, mes_example: mesExample(d.examples), creator_notes: '드라마투르그 작업실에서 만듦', tags: ['dramaturg'] }, user);
+      const ch = await api.characters.create({ name: d.name, description: d.description, personality: d.personality, post_history_instructions: d.post_history, mes_example: mesExample(d.dialogue), creator_notes: '드라마투르그 작업실에서 만듦', tags: ['dramaturg'] }, user);
       return { type: 'card', id: ch?.id || '', name: d.name };
     }
     if (dest.newBook) {

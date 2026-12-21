@@ -535,6 +535,7 @@ function stEl(tag, props = {}, children = []) {
 const stBtn = (text, onclick, o = {}) => stEl('button', { type: 'button', class: `dst-btn${o.pr ? ' pr' : ''}${o.sm ? ' sm' : ''}`, text, disabled: !!o.disabled, title: o.title, onclick });
 const stAdd = (p, ...k) => p.append(...k.filter((x) => x !== null && x !== undefined && x !== false));
 const stNum = (n) => Number(n || 0).toLocaleString('ko-KR');
+const roughTokens = (text) => { const s = String(text || ''); const ko = (s.match(/[\uAC00-\uD7A3\u3131-\u318E]/g) || []).length; return Math.round(ko / 1.6 + (s.length - ko) / 4); };
 const STEPS = ['① 재료', '② 초안', '③ 확인', '④ 질문', '⑤ 완성'];
 
 export function setupStudio(ctx, { call, getChatId }) {
@@ -586,7 +587,7 @@ export function setupStudio(ctx, { call, getChatId }) {
   // 아직 세션이 없을 때 쓰는 빈 틀
   const blank = () => ({ kind: 'person', target: '', extra: '', connectionId: info?.defaultConnection || '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: !!info?.hasMemory, topK: 8, query: '' }, books: {}, state: true, card: false }, facts: [], qa: [], versions: [] });
   const cur = () => sess || (sess = { ...blank(), unsaved: true });
-  const editsOf = (s) => ({ kind: s.kind, target: s.target, extra: s.extra, connectionId: s.connectionId, materials: s.materials, draft: s.draft, facts: s.facts, qa: s.qa, stage: s.stage });
+  const editsOf = (s) => ({ kind: s.kind, target: s.target, extra: s.extra, connectionId: s.connectionId, materials: s.materials, draft: s.draft, facts: s.facts, qa: s.qa, stage: s.stage, final: s.final, finalDialogue: s.finalDialogue });
 
   // 세션 저장(입력 멈춘 뒤 0.6초)
   let saveTimer = null;
@@ -624,17 +625,18 @@ export function setupStudio(ctx, { call, getChatId }) {
     const s = cur();
     if (step === 'draft' && !String(s.target || '').trim()) { say('만들 대상의 이름을 적어 주세요.', true); render(); return null; }
     await persist(true);
-    busy = step === 'draft' ? '초안을 쓰는 중… (모델 1회)' : step === 'revise' ? '답을 반영해 초안을 고치는 중… (모델 1회)' : '방향을 찾는 중… (모델 1회)';
+    busy = step === 'draft' ? '초안을 쓰는 중… (모델 1회)' : step === 'compress' ? '영문 압축본을 만드는 중… (모델 1회)' : step === 'revise' ? '답을 반영해 초안을 고치는 중… (모델 1회)' : '방향을 찾는 중… (모델 1회)';
     if (step === 'draft') view = 2;
     say(''); render();
     const r = await call('studioRun', { id: s.id, step, edits: editsOf(s), ...extra });
     busy = '';
     if (!r.ok) { say(`모델 호출이 실패했습니다: ${r.error}`, true); if (step === 'draft') view = 1; render(); return null; }
     info.sessions = r.sessions;
-    if (step === 'draft' || step === 'revise') {
+    if (step === 'draft' || step === 'revise' || step === 'compress') {
       sess = r.session; opts = {}; editFact = -1;
       if (step === 'draft') view = 3;
-      say(`${step === 'draft' ? '초안을 만들었습니다' : '초안을 고쳤습니다'} · 보낸 양 ${stNum(r.sentChars)}자`);
+      if (step === 'compress') view = 5;
+      say(`${step === 'draft' ? '초안을 만들었습니다' : step === 'compress' ? '압축본을 만들었습니다' : '초안을 고쳤습니다'} · 보낸 양 ${stNum(r.sentChars)}자`);
     }
     render();
     return r;
@@ -812,7 +814,7 @@ export function setupStudio(ctx, { call, getChatId }) {
   const draftPeek = (s) => {
     const d = s.draft || {};
     const det = stEl('details', {}, [stEl('summary', { class: 'dst-mu', style: 'cursor:pointer', text: `지금 초안 보기 · ${d.name || ''}` })]);
-    const lines = s.kind === 'setting' ? [['키워드', (d.keys || []).join(', ')], ['본문', d.content]] : [['설명', d.description], ['성격', d.personality], ['말투 예시', d.examples]];
+    const lines = s.kind === 'setting' ? [['키워드', (d.keys || []).join(', ')], ['본문', d.content]] : [['설명', d.description], ['성격', d.personality], ['성인 칸', d.intimate], ['말투 예시', d.examples]].filter(([k, v]) => k !== '성인 칸' || v);
     for (const [k, v] of lines) stAdd(det, stEl('div', { class: 'dst-mu', style: 'margin-top:6px;font-weight:600', text: k }), stEl('div', { style: 'white-space:pre-wrap;font-size:12px', text: v || '(비어 있음)' }));
     return stEl('div', { class: 'dst-card' }, [det]);
   };
@@ -823,7 +825,7 @@ export function setupStudio(ctx, { call, getChatId }) {
     const open = qa.map((x, i) => [x, i]).filter(([x]) => !x.a && !x.skipped);
     const done = qa.filter((x) => x.a || x.skipped);
     stAdd(body, stEl('div', { class: 'dst-row' }, [stEl('b', { text: '몇 가지 질문' }), stEl('span', { class: 'dst-sp', style: 'flex:1' }),
-      s.enough ? stEl('span', { class: 'dst-ok', text: '✓ 이 정도면 저장해도 충분해요' }) : stEl('span', { class: 'dst-mu', text: `답한 질문 ${done.length}개` })]));
+      s.enough ? stEl('span', { class: 'dst-ok', text: '✓ 이 정도면 압축해도 충분해요' }) : stEl('span', { class: 'dst-mu', text: `답한 질문 ${done.length}개` })]));
     if (!open.length) stAdd(body, stEl('div', { class: 'dst-card' }, [stEl('div', { class: 'dst-mu', text: '지금 남은 질문이 없습니다. 「더 물어봐」를 누르면 지금 초안에서 약한 곳을 다시 찾아 묻습니다(모델 1회).' })]));
     const drafts = new Map();
     for (const [x, i] of open) {
@@ -854,49 +856,85 @@ export function setupStudio(ctx, { call, getChatId }) {
       stBtn(open.length ? '답하고 초안 고치기' : '더 물어봐', () => { answerAll(); s.stage = 4; runStep('revise'); }, { pr: true }));
   }
 
-  // ⑤ 완성 --------------------------------------------------------------------
+  // ⑤ 완성: 한국어 작업 초안 → 영문 압축본(저장되는 것) --------------------------
   function viewFinal(body, foot, s) {
     const d = s.draft || (s.draft = {});
+    const isP = s.kind !== 'setting';
     if (s.savedAs) stAdd(body, stEl('div', { class: 'dst-msg ok', text: `저장했습니다: ${s.savedAs.type === 'card' ? '캐릭터 카드' : '로어북 항목'} 「${s.savedAs.name}」. 고쳐서 한 번 더 저장하면 새로 하나 더 만듭니다.` }));
-    const field = (label, key, multi = true, h = 90) => {
-      const v = key === 'keys' ? (d.keys || []).join(', ') : d[key] || '';
+    const field = (obj, label, key, { multi = true, h = 90, onEdit } = {}) => {
+      const v = key === 'keys' ? (obj.keys || []).join(', ') : obj[key] || '';
       const cnt = stEl('span', { class: 'dst-r', text: `${stNum([...v].length)}자` });
+      const set = (val) => { obj[key] = key === 'keys' ? val.split(/[,，]/).map((x) => x.trim()).filter(Boolean) : val; onEdit?.(); persist(); };
       const input = multi
-        ? stEl('textarea', { value: v, style: `min-height:${h}px`, oninput: (e) => { d[key] = e.target.value; cnt.textContent = `${stNum([...e.target.value].length)}자`; persist(); } })
-        : stEl('input', { type: 'text', value: v, oninput: (e) => { d[key] = key === 'keys' ? e.target.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean) : e.target.value; persist(); } });
-      return stEl('div', { class: 'dst-card' }, [stEl('h4', {}, [label, multi ? cnt : null]), input]);
+        ? stEl('textarea', { value: v, style: `min-height:${h}px`, oninput: (e) => { set(e.target.value); cnt.textContent = `${stNum([...e.target.value].length)}자`; } })
+        : stEl('input', { type: 'text', value: v, oninput: (e) => set(e.target.value) });
+      return stEl('div', { style: 'display:flex;flex-direction:column;gap:3px' }, [stEl('div', { class: 'dst-row dst-mu' }, [stEl('b', { text: label }), stEl('span', { style: 'flex:1' }), multi ? cnt : null]), input]);
     };
-    if (s.kind === 'setting') stAdd(body, field('이름', 'name', false), field('키워드 (쉼표로 나눔)', 'keys', false), field('본문', 'content', true, 160));
-    else stAdd(body, field('이름', 'name', false), field('설명', 'description', true, 150), field('성격', 'personality'), field('말투 예시', 'examples', true, 100));
+
+    // 작업 초안(한국어): 접어 두고 필요할 때 고친다
+    const stale = () => !!s.final && s.finalDraft !== JSON.stringify(s.draft);
+    const staleNote = stEl('div', { class: 'dst-msg err', text: '작업 초안이 압축 뒤에 바뀌었습니다. 「다시 압축」하면 반영됩니다.', style: stale() ? '' : 'display:none' });
+    const markStale = () => { staleNote.style.display = stale() ? '' : 'none'; };
+    const work = stEl('details', {}, [stEl('summary', { style: 'cursor:pointer;font-weight:600', text: `작업 초안 (한국어) · ${d.name || ''}` })]);
+    const wf = isP
+      ? [field(d, '이름', 'name', { multi: false, onEdit: markStale }), field(d, '설명', 'description', { h: 120, onEdit: markStale }), field(d, '성격', 'personality', { onEdit: markStale }), field(d, '성인 칸 (성인일 때만)', 'intimate', { h: 60, onEdit: markStale }), field(d, '말투 예시', 'examples', { h: 70, onEdit: markStale })]
+      : [field(d, '이름', 'name', { multi: false, onEdit: markStale }), field(d, '키워드 (쉼표로 나눔)', 'keys', { multi: false, onEdit: markStale }), field(d, '본문', 'content', { h: 120, onEdit: markStale })];
+    stAdd(work, stEl('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:8px' }, wf));
     if (s.versions?.length) {
       const vs = stEl('select', {}, [stEl('option', { value: '', text: `이전 판 ${s.versions.length}개…` }), ...s.versions.map((v, i) => stEl('option', { value: String(i), text: `${i + 1}판 · ${new Date(v.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}` }))].reverse());
-      stAdd(body, stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '되돌리기' }), vs, stBtn('이 판으로', async () => {
+      stAdd(work, stEl('div', { class: 'dst-row', style: 'margin-top:8px' }, [stEl('span', { class: 'dst-mu', text: '되돌리기' }), vs, stBtn('이 판으로', async () => {
         const v = s.versions[Number(vs.value)];
-        if (!v || !(await confirm('이전 판으로', '지금 칸의 글을 고른 판으로 바꿉니다. 지금 글은 이전 판으로 남습니다.', '바꾸기'))) return;
+        if (!v || !(await confirm('이전 판으로', '작업 초안을 고른 판으로 바꿉니다. 지금 글은 이전 판으로 남습니다.', '바꾸기'))) return;
         s.versions.push({ at: Date.now(), draft: s.draft }); s.draft = v.draft; persist(); render();
       }, { sm: true })]));
     }
+    stAdd(body, stEl('div', { class: 'dst-card' }, [work]));
+
+    // 압축본(영문): 저장되는 것
+    const f = s.final;
+    const target = isP ? '목표 300~450' : '목표 80~200';
+    const tokOf = () => (isP ? roughTokens([f.description, f.personality, f.post_history].join('\n')) : roughTokens(f.content));
+    const tok = stEl('span', { class: 'dst-r', text: f ? `≈ ${stNum(tokOf())}토큰 · ${target}` : target });
+    const retok = () => { tok.textContent = `≈ ${stNum(tokOf())}토큰 · ${target}`; };
+    const finalBox = [];
+    if (!f) {
+      finalBox.push(stEl('div', { class: 'dst-mu', text: `작업 초안을 ${isP ? '압축 카드 양식(영문, 말투 예시 대사만 한국어)' : '압축 항목 양식(영문, 키워드는 한국어)'}으로 다시 씁니다. 저장은 이 압축본으로 합니다. 재료 원문은 다시 보내지 않습니다.` }));
+    } else {
+      finalBox.push(staleNote);
+      if (isP) finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, 'description', 'description', { h: 200, onEdit: retok }), field(f, 'personality', 'personality', { h: 140, onEdit: retok }), field(f, '금지 규칙 (post-history)', 'post_history', { h: 50, onEdit: retok }));
+      else finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, '키워드 (한국어, 쉼표로 나눔)', 'keys', { multi: false }), field(f, 'content', 'content', { h: 150, onEdit: retok }));
+      if (isP && (s.finalDialogue || f.dialogue)) finalBox.push(field(f, '예시 대화 (mes_example)', 'dialogue', { h: 100 }));
+    }
+    if (isP) finalBox.push(stEl('label', {}, [stEl('input', { type: 'checkbox', checked: !!s.finalDialogue, onchange: (e) => { s.finalDialogue = e.target.checked; persist(); } }), '압축할 때 예시 대화(mes_example)도 만들기 · 기본은 말투 예시만']));
+    stAdd(body, card([f ? '압축본 · 저장될 내용' : '압축본', tok], '', finalBox));
+
     // 저장할 곳
     const books = info.allBooks || [];
-    if (s.kind === 'setting' && dest.to === 'card') dest.to = 'book';
+    if (!isP && dest.to === 'card') dest.to = 'book';
     const radio = (v, t) => stEl('label', {}, [stEl('input', { type: 'radio', name: 'dst-dest', checked: dest.to === v, onchange: () => { dest.to = v; render(); } }), t]);
     const bookSel = stEl('select', { onchange: (e) => { dest.bookId = e.target.value; render(); } }, [stEl('option', { value: '', text: '로어북 고르기…' }), ...books.map((b) => stEl('option', { value: b.id, text: b.name })), stEl('option', { value: '__new', text: '＋ 새 로어북' })]);
     bookSel.value = dest.bookId;
-    stAdd(body, card('저장할 곳', '', [
-      s.kind === 'person' ? radio('card', '새 캐릭터 카드') : null,
-      radio('book', s.kind === 'person' ? '로어북 인물 항목' : '로어북 항목'),
+    if (f) stAdd(body, card('저장할 곳', '', [
+      isP ? radio('card', '새 캐릭터 카드') : null,
+      radio('book', isP ? '로어북 인물 항목' : '로어북 항목'),
       dest.to === 'book' ? stEl('div', { class: 'dst-row', style: 'padding-left:20px' }, [bookSel,
         dest.bookId === '__new' ? stEl('input', { type: 'text', value: dest.newBook, placeholder: '새 로어북 이름', oninput: (e) => { dest.newBook = e.target.value; } }) : null]) : null,
-      stEl('div', { class: 'dst-mu', text: s.kind === 'person' ? '캐릭터 카드에는 이름·설명·성격·말투 예시만 들어갑니다(시나리오·첫 메시지 없음).' : '키워드가 대화에 나오면 본문이 들어갑니다.' }),
+      stEl('div', { class: 'dst-mu', text: isP ? (dest.to === 'card' ? '카드: description · personality · post-history(금지 규칙)' + (s.finalDialogue ? ' · 예시 대화' : '') + '. 시나리오·첫 메시지는 비웁니다.' : '항목 하나에 description · personality · 금지 규칙을 이어 붙입니다. 키워드는 이름.') : '키워드가 대화에 나오면 본문이 들어갑니다.' }),
     ]));
-    stAdd(foot, stEl('span', { class: 'dst-mu', text: '저장 전에 한 번 더 묻습니다' }), stBtn('질문으로', () => { view = 4; render(); }),
-      stBtn('저장', async () => {
-        if (!String(d.name || '').trim()) { say('이름을 적어 주세요.', true); render(); return; }
-        const to = dest.to === 'card' && s.kind === 'person' ? 'card' : 'book';
-        const newBook = dest.bookId === '__new' ? (dest.newBook.trim() || `${d.name} 설정`) : '';
+
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: f ? '저장 전에 한 번 더 묻습니다' : '모델 1회' }), stBtn('질문으로', () => { view = 4; render(); }),
+      stBtn(f ? '다시 압축' : '압축본 만들기', async () => {
+        if (f && !(await confirm('다시 압축', '작업 초안으로 압축본을 새로 만듭니다. 압축본에서 손으로 고친 내용은 사라집니다.', '다시 압축'))) return;
+        runStep('compress');
+      }, { pr: !f }),
+      f ? stBtn('저장', async () => {
+        if (!String(f.name || '').trim()) { say('이름을 적어 주세요.', true); render(); return; }
+        const to = dest.to === 'card' && isP ? 'card' : 'book';
+        const newBook = dest.bookId === '__new' ? (dest.newBook.trim() || `${f.name} 설정`) : '';
         if (to === 'book' && !dest.bookId) { say('저장할 로어북을 골라 주세요.', true); render(); return; }
         const where = to === 'card' ? '새 캐릭터 카드' : `로어북 「${newBook || books.find((b) => b.id === dest.bookId)?.name}」${newBook ? '(새로 만듦)' : ''}의 항목`;
-        if (!(await confirm('저장', `「${d.name}」을(를) ${where}로 저장합니다.`, '저장'))) return;
+        const warn = stale() ? '\n작업 초안이 압축 뒤에 바뀌었지만, 저장은 지금 압축본으로 합니다.' : '';
+        if (!(await confirm('저장', `「${f.name}」 압축본을 ${where}로 저장합니다.${warn}`, '저장'))) return;
         await persist(true);
         const r = await call('studioSave', { id: s.id, edits: editsOf(s), dest: { to, bookId: dest.bookId === '__new' ? '' : dest.bookId, newBook } });
         if (!r.ok) { say(`저장하지 못했습니다: ${r.error}`, true); render(); return; }
@@ -904,7 +942,7 @@ export function setupStudio(ctx, { call, getChatId }) {
         if (newBook) { info.allBooks = [...books, { id: r.saved.bookId, name: newBook }]; dest.bookId = r.saved.bookId; }
         say('');
         render();
-      }, { pr: true }));
+      }, { pr: true }) : null);
   }
 
   // 여는 길 --------------------------------------------------------------------
@@ -929,7 +967,8 @@ export function setupStudio(ctx, { call, getChatId }) {
         [stEl('option', { value: '', text: '기본 연결' }), ...(info?.connections || []).map((c) => stEl('option', { value: c.id, text: `${c.name}${c.model ? ` · ${c.model}` : ''}` }))]);
       conn.value = st.connectionId || '';
       stAdd(box, stEl('div', { class: 'dmt-row' }, [stEl('span', { class: 'dmt-muted', text: '새 작업의 기본 연결' }), conn]));
-      for (const kind of ['person', 'setting']) {
+      const GUIDE_LABEL = { person: '인물 · 작업 초안(한국어)', personFinal: '인물 · 압축(영문 카드)', setting: '설정 · 작업 초안(한국어)', settingFinal: '설정 · 압축(영문 항목)' };
+      for (const kind of Object.keys(GUIDE_LABEL)) {
         const custom = st.guides[kind] !== null;
         const saved = st.guides[kind] ?? st.defaults[kind];
         const editing = edit?.kind === kind;
@@ -937,7 +976,7 @@ export function setupStudio(ctx, { call, getChatId }) {
         const actions = editing
           ? [stBtn('저장', async () => { const r = await call('studioSetGuide', { kind, text: ta.value }); if (r.ok) { st.guides = r.guides; edit = null; draw(); } }, { pr: true }), stBtn('취소', () => { edit = null; draw(); })]
           : [stBtn('고쳐 쓰기', () => { edit = { kind, text: saved }; draw(); }), custom ? stBtn('기본값으로 되돌리기', async () => { const r = await call('studioSetGuide', { kind, text: '' }); if (r.ok) { st.guides = r.guides; draw(); } }) : null];
-        stAdd(box, stEl('div', { class: 'dmt-label', text: `${kind === 'person' ? '인물' : '설정'} 지침 · ${editing ? '고치는 중' : custom ? '고친 지침 사용 중' : '기본 · 잠김'}` }), ta, stEl('div', { class: 'dmt-row' }, actions));
+        stAdd(box, stEl('div', { class: 'dmt-label', text: `${GUIDE_LABEL[kind]} 지침 · ${editing ? '고치는 중' : custom ? '고친 지침 사용 중' : '기본 · 잠김'}` }), ta, stEl('div', { class: 'dmt-row' }, actions));
       }
       stAdd(box, stEl('div', { class: 'dmt-muted', text: '작업실 지침은 작업실 버튼을 누를 때만 모델에 보냅니다. 평소 응답 프롬프트에는 들어가지 않습니다. 출력 틀(JSON) 줄은 지우지 마세요.' }));
     };

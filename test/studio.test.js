@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bodyOnly, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, mesExample, DEFAULT_STUDIO_GUIDES } from '../src/studio.js';
+import { bodyOnly, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normFinal, roughTokens, personEntryText, mesExample, DEFAULT_STUDIO_GUIDES } from '../src/studio.js';
 import { createService } from '../src/service.js';
 
 test('본문만·범위 고르기', () => {
@@ -38,7 +38,7 @@ test('재료 글과 프롬프트', () => {
 test('응답 읽기', () => {
   const o = parseStudioJson('여기 있어요\n```json\n{"draft":{"name":"미나","description":"d","personality":"p","examples":"e","scenario":"버림"},"facts":[{"text":"사서","kind":"known","source":"msg #1"},{"text":"x","kind":"이상"}],"questions":["a","b","c","d"],"enough":true}\n```');
   const r = normResult('person', o);
-  assert.deepEqual(Object.keys(r.draft), ['name', 'description', 'personality', 'examples']);
+  assert.deepEqual(Object.keys(r.draft), ['name', 'description', 'personality', 'intimate', 'examples']);
   assert.equal(r.facts[1].kind, 'invented');
   assert.equal(r.questions.length, 3);
   assert.equal(r.enough, true);
@@ -118,20 +118,48 @@ test('작업실 흐름: 세션 → 재기 → 초안 → 고쳐 쓰기 → 저�
   assert.deepEqual(r.session.qa.map((x) => x.q), ['말투는?', '나이는?', '가족은?'], '이미 물은 질문은 다시 안 넣음');
   assert.equal(r.session.versions.length, 1);
 
-  // 카드로 저장
+  // 압축본 없이는 저장 못 함
+  await assert.rejects(s.run({ type: 'studioSave', chatId: 'c1', id: session.id, dest: { to: 'card' } }, 'me'), /압축본/);
+  // 영문 압축: 압축 지침으로, 재료 원문 없이, 예시 대화는 고를 때만
+  const fin = { name: '미나', description: '# 미나 / 25 / female\ncore=quiet / strict', personality: 'speech=polite\n  - "쉿."', post_history: 'Never raises her voice.', dialogue: '' };
+  api.replies.push(JSON.stringify(fin));
+  const c = await s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'compress', edits: { finalDialogue: false } }, 'me');
+  const cg = api.calls.filter((x) => x[0] === 'gen').at(-1)[1];
+  assert.equal(cg.messages[0].content, DEFAULT_STUDIO_GUIDES.personFinal);
+  assert.ok(cg.messages[1].content.includes('Leave dialogue empty') && !cg.messages[1].content.includes('<materials>'));
+  assert.equal(c.session.final.post_history, 'Never raises her voice.');
+  assert.equal(c.session.finalDraft, JSON.stringify(c.session.draft));
+  // 카드로 저장: 압축본 그대로
   const sv = await s.run({ type: 'studioSave', chatId: 'c1', id: session.id, dest: { to: 'card' } }, 'me');
   assert.equal(sv.saved.type, 'card');
-  assert.equal(api.created.chars[0].mes_example, '<START>\n{{char}}: "쉿."');
-  assert.ok(!('scenario' in api.created.chars[0]) && !('first_mes' in api.created.chars[0]));
+  const ch = api.created.chars[0];
+  assert.equal(ch.description, fin.description);
+  assert.equal(ch.post_history_instructions, 'Never raises her voice.');
+  assert.equal(ch.mes_example, '');
+  assert.ok(!('scenario' in ch) && !('first_mes' in ch));
   // 새 로어북에 설정 항목으로
-  const { session: s2 } = await s.run({ type: 'studioNew', chatId: 'c1', edits: { kind: 'setting', target: '열람실', draft: { name: '열람실', keys: ['열람실'], content: '조용한 곳' } } }, 'me');
+  const { session: s2 } = await s.run({ type: 'studioNew', chatId: 'c1', edits: { kind: 'setting', target: '열람실', draft: { name: '열람실', keys: ['열람실'], content: '조용한 곳' }, final: { name: '열람실', keys: ['열람실', '3층'], content: 'type=reading room\nrules=silence' } } }, 'me');
   const sv2 = await s.run({ type: 'studioSave', chatId: 'c1', id: s2.id, dest: { to: 'book', newBook: '새 책' } }, 'me');
   assert.equal(sv2.saved.bookId, 'wb9');
-  assert.deepEqual(api.created.entries[0].key, ['열람실']);
+  assert.deepEqual(api.created.entries[0].key, ['열람실', '3층']);
+  assert.equal(api.created.entries[0].content, 'type=reading room\nrules=silence');
   const list = await s.run({ type: 'studioInit', chatId: 'c1' }, 'me');
   assert.equal(list.sessions.length, 2);
   await s.run({ type: 'studioDelete', chatId: 'c1', id: s2.id }, 'me');
   assert.equal((await s.run({ type: 'studioInit', chatId: 'c1' }, 'me')).sessions.length, 1);
+});
+
+test('압축 지침: 영문·성인 칸', () => {
+  const g = DEFAULT_STUDIO_GUIDES.personFinal;
+  assert.ok(g.includes('except quoted speech lines, which stay in Korean'));
+  assert.ok(g.includes('intimate=(adults only) body traits / how their temperament plays out in intimate scenes / aftercare'));
+  assert.ok(g.includes('stated as 18 or older; otherwise leave the line out'));
+  assert.ok(DEFAULT_STUDIO_GUIDES.settingFinal.includes('keys stay in Korean'));
+  const p = studioPrompt({ kind: 'person', step: 'compress', guide: g, session: { draft: { name: '미나' } }, dialogue: true });
+  assert.ok(p[1].content.includes('Also write dialogue'));
+  assert.equal(normFinal('person', { description: 'd', extra: 'x' }).post_history, '');
+  assert.equal(personEntryText({ description: 'a', personality: 'b', post_history: 'Never c.' }), 'a\nb\nNever c.');
+  assert.ok(roughTokens('hello world') < roughTokens('안녕하세요반가워요'));
 });
 
 test('작업실 지침·연결 설정', async () => {
