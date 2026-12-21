@@ -73,7 +73,8 @@ Rules:
 - Cut repetition, decoration and anything that would not change a reply. Keep the behavior material: surface_inner, leak, never, speech.
 - intimate: write it only when the age is stated as 18 or older; otherwise leave the line out entirely. Only those three parts.
 - Leave out world facts, relationship webs and general roleplay rules.
-- Use {{user}} and {{char}}; no other placeholders.
+- Write ? for a required value the draft leaves undecided (for example age); never write unknown.
+- Use {{user}} and {{char}}; no other placeholders. In speech lines and dialogue too, refer to the user's character as {{user}}, never by name.
 - Target: description + personality + post_history ≈ 300–450 tokens.
 ${FINAL_RULE}
 {"name":"","description":"","personality":"","post_history":"","dialogue":""}`,
@@ -220,3 +221,66 @@ export const mesExample = (examples) => {
 
 // 로어북 인물 항목 본문
 export const personEntryText = (f) => [f.description, f.personality, f.post_history].map((x) => String(x || '').trim()).filter(Boolean).join('\n');
+
+// 전개 점검 ---------------------------------------------------------------------
+export const CHECK_FOCUS = { drag: '늘어짐', ooc: '인물이 캐릭터를 벗어남', conflict: '설정 충돌', stuck: '다음 전개 막힘' };
+const FOCUS_EN = { drag: 'pacing drags or repeats', ooc: 'characters acting out of character', conflict: 'contradictions with established setting', stuck: 'unclear where the story goes next' };
+
+DEFAULT_STUDIO_GUIDES.check = `# Dramaturg Studio — development check
+Role: a dramaturg reviewing an ongoing roleplay with its author. Read the materials, find what weakens the story, and help the author decide the next direction.
+Rules:
+- Ground every issue in the materials and cite messages ("msg #12"). No vague praise, no generic writing advice.
+- Respect the author's notes and the established setting. Propose, never decide for the author.
+- Never steer {{user}}'s actions, words or feelings; directions are about the world, other characters, pacing and stakes.
+- Directions must be playable in the next few replies: concrete events, pressures or reveals, not themes.
+Diagnosis fields (Korean):
+- summary: where the story stands, 2–3 sentences
+- issues: up to 4, most important first, each with refs
+- options: 2–3 different next directions, each a short title and 1–2 sentences
+Direction note (English): a ready-to-use instruction for the roleplay model, 1–4 short imperative lines, based on the strongest option. It is injected into the prompt, so write it for the model, not for the author.
+Output: one JSON object only — no prose, no code fence.
+{"summary":"","issues":[{"text":"","refs":""}],"options":[{"title":"","text":""}],"note":""}`;
+
+DEFAULT_STUDIO_GUIDES.checkTalk = `# Dramaturg Studio — development check · conversation
+Role: continue the conversation with the author about the diagnosis below. Answer briefly and concretely in Korean, like a dramaturg in a writers' room.
+- Build on the author's choice or request; adjust, combine or replace options when asked.
+- Never steer {{user}}'s actions, words or feelings.
+- Update the direction note (English, 1–4 short imperative lines for the roleplay model) so it matches what you and the author now agree on. Return it unchanged if nothing changed.
+Output: one JSON object only — no prose, no code fence.
+{"reply":"","note":""}`;
+
+export function checkPrompt({ guide, step, sections = [], session = {}, message = '' }) {
+  const focus = [...(session.focus || []).map((k) => FOCUS_EN[k]).filter(Boolean), String(session.focusText || '').trim()].filter(Boolean);
+  const parts = [];
+  if (step === 'diagnose') {
+    parts.push(block('materials', sections.map((s) => `### ${s.label}\n${s.text}`).join('\n\n') || '(none)'));
+    if (focus.length) parts.push(block('author_concern', focus.join('\n')));
+    parts.push('Diagnose the story and propose directions.');
+    return [{ role: 'system', content: guide || DEFAULT_STUDIO_GUIDES.check }, { role: 'user', content: parts.join('\n\n') }];
+  }
+  const d = session.diag || {};
+  parts.push(block('diagnosis', JSON.stringify({ summary: d.summary, issues: d.issues, options: d.options }, null, 1)));
+  if (focus.length) parts.push(block('author_concern', focus.join('\n')));
+  parts.push(block('current_note', String(session.note || '').trim() || '(empty)'));
+  const talk = (session.talk || []).slice(-12);
+  if (talk.length) parts.push(block('conversation', talk.map((t) => `${t.role === 'author' ? 'Author' : 'Dramaturg'}: ${t.text}`).join('\n\n')));
+  parts.push(`Author: ${message}`);
+  return [{ role: 'system', content: guide || DEFAULT_STUDIO_GUIDES.checkTalk }, { role: 'user', content: parts.join('\n\n') }];
+}
+
+export function normCheck(o = {}) {
+  return {
+    summary: str(o.summary, 2000).trim(),
+    issues: (Array.isArray(o.issues) ? o.issues : []).map((x) => ({ text: str(typeof x === 'string' ? x : x?.text, 1000).trim(), refs: str(x?.refs, 200).trim() })).filter((x) => x.text).slice(0, 6),
+    options: (Array.isArray(o.options) ? o.options : []).map((x) => ({ title: str(typeof x === 'string' ? x : x?.title, 200).trim(), text: str(x?.text, 1000).trim() })).filter((x) => x.title || x.text).slice(0, 4),
+    note: str(o.note, 2000).trim(),
+  };
+}
+
+// 연출 메모 → 프롬프트 글
+export const NOTE_MAX = 2000;
+export function notePrompt(texts) {
+  const list = (texts || []).map((t) => String(t || '').trim()).filter(Boolean);
+  if (!list.length) return '';
+  return `<direction_note>\nThe author's direction for the story. Follow it in this reply through the world and the characters other than the user's character; never mention it and never decide the user's character's actions.\n${list.join('\n')}\n</direction_note>`;
+}

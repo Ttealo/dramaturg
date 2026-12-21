@@ -131,7 +131,7 @@ export function setup(ctx) {
     pending.set(requestId, resolve);
     ctx.sendToBackend({ requestId, type, chatId, ...extra });
   });
-  const studio = setupStudio(ctx, { call, getChatId: () => chatId });
+  const studio = setupStudio(ctx, { call, getChatId: () => chatId, onNotes: (n) => { if (data) { data.chatNotes = n; render(); } } });
   let studioBox = null;
   const offBackend = ctx.onBackendMessage((reply) => {
     const r = pending.get(reply?.requestId);
@@ -329,6 +329,7 @@ export function setup(ctx) {
   }
   const addToChat = (s) => saveChatSets([...(data.chatSets || []), s.id], `「${s.name}」을 이 채팅에 넣었습니다. 「이 채팅에서 쓰는 묶음」에 ${(data.chatSets || []).length + 1}번으로 들어갔습니다.`);
 
+  const noteCount = () => { const n = data?.chatNotes; return n ? (n.once ? 1 : 0) + n.keep.filter((x) => x.on).length : 0; };
   function renderChat() {
     const sets = data.sets || [];
     const byId = new Map(sets.map((x) => [x.id, x]));
@@ -347,6 +348,8 @@ export function setup(ctx) {
         chip(chosen.length ? `묶음 ${chosen.length}개 사용 중` : '묶음 없음', chosen.length ? 'ok' : 'off'),
         chip(linked ? '다른 확장과 연결됨' : '연결 안 됨', linked ? 'ok' : 'off'),
         chip(len ? `분량 ${len.min}~${len.max}자` : '분량 안 정함', len ? 'ok' : ''),
+        chip(`사칭 방지 ${data.chatAgency ? '켜짐' : '꺼짐'}`, data.chatAgency ? 'ok' : ''),
+        noteCount() ? chip(`연출 메모 ${noteCount()}개`, 'ok') : null,
       ]),
       el('div', { class: 'dmt-row' }, [btn('🎭 작업실 열기', () => studio.open()), el('span', { class: 'dmt-muted', text: '인물·설정을 대화·기억·로어북에서 만들기' })]),
       el('div', { class: 'dmt-muted', text: '여기 위쪽 칸들은 지금 열린 채팅에만 적용됩니다. 아래 「보관함」은 모든 채팅이 함께 쓰는 묶음·JSX를 보관만 하는 곳이라, 보관함에 있어도 이 채팅에 넣어야 쓰입니다.' }),
@@ -408,7 +411,44 @@ export function setup(ctx) {
         : '이 채팅의 묶음에 「상태 읽기」가 없어 시간·장소·인물을 다른 확장(폰 등)과 연결하지 않습니다. 보관함에서 묶음을 열어 「상태 읽기」를 채우세요.' }));
     }
     const linkSum = linked ? [st.time && '시간', st.place && '장소', st.met?.length && `인물 ${st.met.length}`].filter(Boolean).join(' · ') || '연결됨 · 아직 읽은 값 없음' : '연결 안 됨';
+    // 연출 메모: 작업실 「전개 점검」에서 넣는다. 여기서 보고 끄고 지운다.
+    const notes = data.chatNotes || { once: null, keep: [] };
+    const noteEdit = async (payload, done) => {
+      const r = await call('noteEdit', payload);
+      if (r.ok) { data.chatNotes = r.chatNotes; status = { text: done, error: false }; } else status = { text: r.error, error: true };
+      render();
+    };
+    const noteRow = (label, text, on, actions) => el('div', { class: `dmt-item${on ? ' dmt-on' : ''}`, style: 'align-items:flex-start' }, [
+      el('span', { class: `dmt-badge${on ? ' dmt-badge-ok' : ''}`, text: label }),
+      el('span', { class: 'dmt-grow', style: 'white-space:pre-wrap;font-size:12px', text }),
+      ...actions,
+    ]);
+    const noteRows = [
+      notes.once ? noteRow(notes.once.turn ? '1회 · 쓰는 중' : '1회 · 대기', notes.once.text, true, [btn('지우기', () => noteEdit({ id: 'once', remove: true }, '1회 메모를 지웠습니다.'))]) : null,
+      ...notes.keep.map((x) => noteRow(x.on ? '지속 · 켜짐' : '지속 · 꺼짐', x.text, x.on, [
+        btn(x.on ? '끄기' : '켜기', () => noteEdit({ id: x.id, on: !x.on }, x.on ? '지속 메모를 껐습니다.' : '지속 메모를 켰습니다.')),
+        btn('지우기', () => noteEdit({ id: x.id, remove: true }, '지속 메모를 지웠습니다.')),
+      ])),
+    ].filter(Boolean);
+    root.append(fold('notes', '연출 메모', noteCount() ? `${noteCount()}개 들어가는 중` : '없음', [
+      el('div', { class: 'dmt-muted', text: '작업실 「전개 점검」에서 정한 방향을 프롬프트에 넣습니다. 1회 메모는 다음 사용자 입력의 응답에만(다시 생성 포함) 들어가고, 그다음 입력에서 사라집니다. 지속 메모는 끌 때까지 매번 들어갑니다.' }),
+      ...(noteRows.length ? noteRows : [el('div', { class: 'dmt-empty', text: '들어가는 연출 메모가 없습니다.' })]),
+      el('div', { class: 'dmt-row' }, [btn('◎ 전개 점검 열기', () => studio.open('check'))]),
+    ], { sumClass: noteCount() ? 'dmt-sum-ok' : '' }));
+
     root.append(fold('link', '연결 (시간·장소·인물)', linked ? `연결됨 · ${linkSum}` : linkSum, linkBody, { open: !linked, sumClass: linked ? 'dmt-sum-ok' : 'dmt-sum-off' }));
+
+    // 사칭 방지
+    const agency = el('input', { type: 'checkbox', checked: !!data.chatAgency, onchange: async (e) => {
+      const r = await call('setChat', { agency: e.target.checked });
+      if (done(r, r.chatAgency ? '이 채팅에서 사칭 방지를 넣습니다.' : '이 채팅에서 사칭 방지를 뺐습니다.')) data.chatAgency = r.chatAgency;
+      render();
+    } });
+    root.append(fold('agency', '사칭 방지', data.chatAgency ? '켜짐 · 응답 직전에 넣는 중' : '꺼짐', [
+      el('label', { class: 'dmt-switch' }, [agency, el('span', { text: '이 채팅에서 사칭 방지 넣기' })]),
+      el('div', { class: 'dmt-muted', text: '켜면 매 응답마다 사용자 입력 바로 앞(맨 마지막)에 아래 규칙을 넣습니다. 모델이 사용자 캐릭터의 대사·생각·결정·행동을 대신 쓰지 못하게 다시 못 박습니다. 대신 쓰기(impersonate) 생성에는 넣지 않습니다. 프롬프트 미리보기에서는 「드라마투르그 · 사칭 방지」로 보입니다.' }),
+      el('textarea', { class: 'dmt-locked', readOnly: true, value: data.agencyPrompt || '', style: 'min-height:150px' }),
+    ], { sumClass: data.chatAgency ? 'dmt-sum-ok' : '' }));
 
     // 판정
     const judg = el('input', { type: 'checkbox', checked: data.chatJudgment, onchange: async (e) => {

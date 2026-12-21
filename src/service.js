@@ -1,5 +1,6 @@
-import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta } from './core.js';
+import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta, AGENCY_PROMPT } from './core.js';
 import { createStudio } from './studio-service.js';
+import { notePrompt, NOTE_MAX } from './studio.js';
 
 // 드라마투르그 · 백엔드 서비스. 저장은 확장 사용자별 저장소(userStorage)만 쓴다.
 //   settings.json      { judgment: string|null, exclude: { [presetId]: string[] }, files: FileMeta[], ledgerKeep: number, sets: id[], jsx: id[] }
@@ -66,6 +67,13 @@ export function createService(api) {
   const orderedSets = (c) => c.settings.sets.map((id) => c.sets.get(id)).filter(Boolean);
   const excludedIds = (c) => new Set(Object.values(c.settings.exclude).flat());
 
+  // 연출 메모: once = 다음 응답 1회(같은 사용자 입력의 다시 생성까지), keep = 끌 때까지
+  function normNotes(n) {
+    const once = n?.once && String(n.once.text || '').trim() ? { text: String(n.once.text).slice(0, NOTE_MAX), turn: typeof n.once.turn === 'string' ? n.once.turn : null, at: Number(n.once.at) || Date.now() } : null;
+    const keep = (Array.isArray(n?.keep) ? n.keep : []).filter((x) => validId(x?.id) && String(x?.text || '').trim()).slice(0, 10)
+      .map((x) => ({ id: x.id, text: String(x.text).slice(0, NOTE_MAX), on: x.on !== false, at: Number(x.at) || Date.now() }));
+    return { once, keep };
+  }
   async function chatRec(chatId, user) {
     const c = await userCache(user);
     if (c.enabled.has(chatId)) return c.enabled.get(chatId);
@@ -75,6 +83,8 @@ export function createService(api) {
       judgment: typeof raw?.judgment === 'boolean' ? raw.judgment : raw?.enabled === true,
       sets: Array.isArray(raw?.sets) ? raw.sets.filter(validId) : [],
       length: normLength(raw?.length),
+      notes: normNotes(raw?.notes),
+      agency: raw?.agency === true,
     };
     c.enabled.set(chatId, rec);
     return rec;
@@ -180,7 +190,8 @@ export function createService(api) {
       const rec = await chatRec(chatId, user);
       const c = await userCache(user);
       const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
-      if (!rec.judgment && !active.length && !rec.length) return messages;
+      const hasNotes = !!rec.notes.once || rec.notes.keep.some((x) => x.on);
+      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !rec.agency) return messages;
       let list = Array.isArray(messages) ? messages : [];
       // 상태 읽기: 자르기 전 대화 기록으로 채팅 메타데이터를 맞춘다(뒤에 도는 다른 확장이 읽음).
       if (active.some((x) => x.read) && !context.isDryRun) {
@@ -226,6 +237,23 @@ export function createService(api) {
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 형식' });
       }
+      // 연출 메모: 1회 메모는 처음 쓰인 사용자 입력에 묶고, 새 입력이 오면 지운다(다시 생성·스와이프에는 남음).
+      if (hasNotes) {
+        const notes = rec.notes;
+        let once = notes.once;
+        const t = lastUserTurn(list);
+        if (once && !context.isDryRun && t) {
+          if (!once.turn) { once = { ...once, turn: t.id }; await saveChatRec(chatId, user, { notes: { ...notes, once } }); }
+          else if (once.turn !== t.id) { once = null; await saveChatRec(chatId, user, { notes: { ...notes, once: null } }); }
+        }
+        const noteText = notePrompt([once?.text, ...notes.keep.filter((x) => x.on).map((x) => x.text)]);
+        if (noteText) {
+          const r = injectJudgment(list, noteText);
+          list = r.messages;
+          for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
+          if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 연출 메모' });
+        }
+      }
       // 응답 분량: 맨 마지막(사용자 입력 바로 앞)에. 직전 응답이 짧았으면 한 줄 더.
       if (rec.length) {
         const prev = lastAssistantText(list);
@@ -234,6 +262,13 @@ export function createService(api) {
         list = r.messages;
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 분량' });
+      }
+      // 사칭 방지: 사용자 입력 바로 앞, 맨 마지막에(모델이 응답 직전에 읽도록)
+      if (rec.agency) {
+        const r = injectJudgment(list, AGENCY_PROMPT);
+        list = r.messages;
+        for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 사칭 방지' });
       }
       return breakdown.length ? { messages: list, breakdown } : list;
     } catch (error) {
@@ -271,6 +306,9 @@ export function createService(api) {
         out.chatJudgment = rec.judgment;
         out.chatSets = rec.sets.filter((id) => c.sets.has(id));
         out.chatLength = rec.length;
+        out.chatNotes = rec.notes;
+        out.chatAgency = rec.agency;
+        out.agencyPrompt = AGENCY_PROMPT;
         try { out.chatState = (await api.chats?.get?.(chatId, user))?.metadata?.dramaturg || null; } catch { out.chatState = null; }
         try {
           const active = await api.presets.getActive(chatId, user);
@@ -287,11 +325,32 @@ export function createService(api) {
         } catch (e) { out.presetError = e?.message || String(e); }
         return out;
       }
+      case 'noteAdd': {
+        // mode: once(다음 응답 1회, 있던 1회 메모는 바꿈) | keep(끌 때까지)
+        if (!validId(chatId)) throw new Error('채팅이 없습니다');
+        const text = String(payload.text || '').trim().slice(0, NOTE_MAX);
+        if (!text) throw new Error('메모가 비었습니다.');
+        const notes = (await chatRec(chatId, user)).notes;
+        const next = payload.mode === 'keep'
+          ? { ...notes, keep: [{ id: `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, text, on: true, at: Date.now() }, ...notes.keep].slice(0, 10) }
+          : { ...notes, once: { text, turn: null, at: Date.now() } };
+        return { chatNotes: (await saveChatRec(chatId, user, { notes: next })).notes };
+      }
+      case 'noteEdit': {
+        // id: 'once' 또는 지속 메모 id. on(켜기·끄기), text(고치기), remove(지우기)
+        if (!validId(chatId)) throw new Error('채팅이 없습니다');
+        const notes = (await chatRec(chatId, user)).notes;
+        let next;
+        if (payload.id === 'once') next = { ...notes, once: payload.remove || !notes.once ? null : { ...notes.once, text: String(payload.text ?? notes.once.text).trim().slice(0, NOTE_MAX) || notes.once.text } };
+        else next = { ...notes, keep: notes.keep.flatMap((x) => (x.id !== payload.id ? [x] : payload.remove ? [] : [{ ...x, on: typeof payload.on === 'boolean' ? payload.on : x.on, text: String(payload.text ?? x.text).trim().slice(0, NOTE_MAX) || x.text }])) };
+        return { chatNotes: (await saveChatRec(chatId, user, { notes: next })).notes };
+      }
       case 'setChat': {
         if (!validId(chatId)) throw new Error('채팅이 없습니다');
         const c = await userCache(user);
         const patch = {};
         if (typeof payload.judgment === 'boolean') patch.judgment = payload.judgment;
+        if (typeof payload.agency === 'boolean') patch.agency = payload.agency;
         if (Array.isArray(payload.sets)) patch.sets = [...new Set(payload.sets.filter((id) => validId(id) && c.sets.has(id)))];
         if ('length' in payload) {
           if (payload.length == null) patch.length = null;
@@ -304,7 +363,7 @@ export function createService(api) {
         const rec = await saveChatRec(chatId, user, patch);
         let chatState = null;
         if ('sets' in patch) { try { chatState = await syncMeta(chatId, user); } catch {} }
-        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, ...('sets' in patch ? { chatState } : {}) };
+        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatAgency: rec.agency, ...('sets' in patch ? { chatState } : {}) };
       }
       case 'setExclude': {
         const pid = payload.presetId;

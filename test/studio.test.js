@@ -173,3 +173,65 @@ test('작업실 지침·연결 설정', async () => {
   assert.equal(session.connectionId, 'cn1', '새 세션은 기본 연결을 따름');
   await assert.rejects(s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'revise' }, 'me'), /초안/);
 });
+
+test('전개 점검: 진단 → 주고받기 → 연출 메모 1회·지속', async () => {
+  const api = fakeApi();
+  const s = createService(api);
+  const { session } = await s.run({ type: 'studioNew', chatId: 'c1', tool: 'check', edits: { focus: ['stuck', 'x'], focusText: '루즈해요', materials: { recent: { mode: 'last', n: 5 }, bodyOnly: true, memory: { on: false }, books: {}, state: true } } }, 'me');
+  assert.equal(session.tool, 'check');
+  assert.deepEqual(session.focus, ['stuck']);
+  api.replies.push(JSON.stringify({ summary: '도서관 장면', issues: [{ text: '긴장이 없다', refs: 'msg #2' }], options: [{ title: '화재 경보', text: '3층에서 경보' }, { title: '편지', text: '책 사이 편지' }], note: 'Introduce a fire alarm on the 3rd floor.' }));
+  const d = await s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'diagnose' }, 'me');
+  const g1 = api.calls.filter((c) => c[0] === 'gen').at(-1)[1];
+  assert.ok(g1.messages[1].content.includes('<materials>') && g1.messages[1].content.includes('unclear where the story goes next') && g1.messages[1].content.includes('루즈해요'));
+  assert.equal(d.session.diag.options.length, 2);
+  assert.equal(d.session.note, 'Introduce a fire alarm on the 3rd floor.');
+  const list = (await s.run({ type: 'studioInit', chatId: 'c1' }, 'me')).sessions;
+  assert.equal(list[0].target, '다음 전개 막힘 · 루즈해요');
+
+  api.replies.push(JSON.stringify({ reply: '좋아요, 한 장면 늦추죠.', note: 'Foreshadow smoke first; the alarm rings one scene later.' }));
+  const t = await s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'talk', message: '조금 늦게요' }, 'me');
+  const g2 = api.calls.filter((c) => c[0] === 'gen').at(-1)[1];
+  assert.ok(!g2.messages[1].content.includes('<materials>') && g2.messages[1].content.includes('<diagnosis>') && g2.messages[1].content.endsWith('Author: 조금 늦게요'));
+  assert.deepEqual(t.session.talk.map((x) => x.role), ['author', 'dramaturg']);
+  assert.equal(t.session.note, 'Foreshadow smoke first; the alarm rings one scene later.');
+
+  // 1회 메모: 첫 생성에서 입력에 묶이고, 다시 생성에도 들어가고, 새 입력에서 사라짐
+  await s.run({ type: 'noteAdd', chatId: 'c1', mode: 'once', text: 'ONCE NOTE' }, 'me');
+  const k = await s.run({ type: 'noteAdd', chatId: 'c1', mode: 'keep', text: 'KEEP NOTE' }, 'me');
+  assert.equal(k.chatNotes.keep.length, 1);
+  const hist = (id) => [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi', __isChatHistory: true, sourceMessageId: id }];
+  const ctx = { chatId: 'c1', userId: 'me', generationType: 'normal' };
+  const text = (r) => (r.messages || r).map((m) => m.content).join('\n');
+  const r1 = await s.intercept(hist('m1'), ctx);
+  assert.ok(text(r1).includes('ONCE NOTE') && text(r1).includes('KEEP NOTE'));
+  assert.ok(r1.breakdown.some((b) => b.name === '드라마투르그 · 연출 메모'));
+  assert.ok(text(await s.intercept(hist('m1'), ctx)).includes('ONCE NOTE'), '다시 생성에는 남음');
+  const r3 = await s.intercept(hist('m2'), ctx);
+  assert.ok(!text(r3).includes('ONCE NOTE') && text(r3).includes('KEEP NOTE'), '새 입력에서 1회 메모는 사라짐');
+  const off = await s.run({ type: 'noteEdit', chatId: 'c1', id: k.chatNotes.keep[0].id, on: false }, 'me');
+  assert.equal(off.chatNotes.keep[0].on, false);
+  assert.ok(!text(await s.intercept(hist('m3'), ctx)).includes('KEEP NOTE'), '끈 메모는 안 들어감');
+  const loaded = await s.run({ type: 'load', chatId: 'c1' }, 'me');
+  assert.equal(loaded.chatNotes.once, null);
+  await s.run({ type: 'noteEdit', chatId: 'c1', id: k.chatNotes.keep[0].id, remove: true }, 'me');
+  assert.equal((await s.run({ type: 'load', chatId: 'c1' }, 'me')).chatNotes.keep.length, 0);
+});
+
+test('사칭 방지: 켜면 맨 마지막(사용자 입력 바로 앞)에, 대신 쓰기에는 안 넣음', async () => {
+  const s = createService(fakeApi());
+  const hist = [{ role: 'system', content: 'sys' }, { role: 'assistant', content: 'a', __isChatHistory: true }, { role: 'user', content: 'hi', __isChatHistory: true, sourceMessageId: 'm1' }];
+  const ctx = { chatId: 'c1', userId: 'me', generationType: 'normal' };
+  assert.equal(await s.intercept(hist, ctx), hist, '꺼져 있으면 그대로');
+  const on = await s.run({ type: 'setChat', chatId: 'c1', agency: true }, 'me');
+  assert.equal(on.chatAgency, true);
+  await s.run({ type: 'noteAdd', chatId: 'c1', mode: 'keep', text: 'KEEP' }, 'me');
+  const r = await s.intercept(hist, ctx);
+  const at = r.messages.findIndex((m) => String(m.content).includes('<user_agency>'));
+  assert.equal(r.messages[at + 1].content, 'hi', '사용자 입력 바로 앞');
+  assert.ok(r.messages.findIndex((m) => String(m.content).includes('KEEP')) < at, '연출 메모보다 뒤');
+  assert.ok(r.breakdown.some((b) => b.name === '드라마투르그 · 사칭 방지' && b.messageIndex === at));
+  assert.ok(!r.messages[at].content.includes('{{user}}'), '풀리지 않는 매크로를 쓰지 않음');
+  assert.equal(await s.intercept(hist, { ...ctx, generationType: 'impersonate' }), hist);
+  assert.equal((await s.run({ type: 'load', chatId: 'c1' }, 'me')).chatAgency, true);
+});

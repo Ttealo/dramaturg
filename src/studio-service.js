@@ -1,4 +1,4 @@
-import { DEFAULT_STUDIO_GUIDES, STUDIO_MAX_MATERIAL, STUDIO_MAX_SESSIONS, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normOptions, normDraft, normFinal, mesExample, personEntryText } from './studio.js';
+import { DEFAULT_STUDIO_GUIDES, STUDIO_MAX_MATERIAL, STUDIO_MAX_SESSIONS, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normOptions, normDraft, normFinal, mesExample, personEntryText, checkPrompt, normCheck, CHECK_FOCUS } from './studio.js';
 
 // 드라마투르그 작업실 · 백엔드. 재료 모으기, 세션 저장, 모델 호출(버튼 누를 때만), 카드·로어북 저장.
 export function createStudio(api) {
@@ -23,7 +23,8 @@ export function createStudio(api) {
     const idx = await get(indexPath(chatId), user, []);
     return Array.isArray(idx) ? idx : [];
   }
-  const summary = (s) => ({ id: s.id, tool: s.tool, kind: s.kind, target: s.target, stage: s.stage, asked: (s.qa || []).filter((x) => x.a || x.skipped).length, savedAs: s.savedAs || null, updatedAt: s.updatedAt });
+  const summary = (s) => ({ id: s.id, tool: s.tool, kind: s.kind, target: s.tool === 'check' ? checkTitle(s) : s.target, talks: (s.talk || []).filter((x) => x.role === 'author').length, stage: s.stage, asked: (s.qa || []).filter((x) => x.a || x.skipped).length, savedAs: s.savedAs || null, updatedAt: s.updatedAt });
+  const checkTitle = (s) => [...(s.focus || []).map((k) => CHECK_FOCUS[k]).filter(Boolean), String(s.focusText || '').trim().slice(0, 30)].filter(Boolean).join(' · ') || '전체 점검';
   async function saveSession(chatId, s, user) {
     s.updatedAt = Date.now();
     await put(sessPath(chatId, s.id), s, user);
@@ -53,10 +54,13 @@ export function createStudio(api) {
     if (Array.isArray(e.facts)) s.facts = normResult(s.kind, { facts: e.facts }).facts;
     if (e.final && typeof e.final === 'object') s.final = normFinal(s.kind, e.final);
     if ('finalDialogue' in e) s.finalDialogue = !!e.finalDialogue;
+    if (Array.isArray(e.focus)) s.focus = e.focus.filter((k) => k in CHECK_FOCUS);
+    if ('focusText' in e) s.focusText = String(e.focusText || '').slice(0, 4000);
+    if ('note' in e) s.note = String(e.note || '').slice(0, 2000);
     if (Array.isArray(e.qa)) s.qa = e.qa.slice(0, 60).map((x) => ({ q: String(x.q || '').slice(0, 500), a: String(x.a || '').slice(0, 4000), skipped: !!x.skipped }));
     return s;
   }
-  const newSession = (tool = 'make') => ({ id: sid(), tool, kind: 'person', target: '', stage: 1, extra: '', connectionId: '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: true, topK: 8, query: '' }, books: {}, state: true, card: false }, draft: null, facts: [], qa: [], versions: [], createdAt: Date.now() });
+  const newSession = (tool = 'make') => ({ id: sid(), tool: tool === 'check' ? 'check' : 'make', kind: 'person', focus: [], focusText: '', diag: null, talk: [], note: '', target: '', stage: 1, extra: '', connectionId: '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: true, topK: 8, query: '' }, books: {}, state: true, card: false }, draft: null, facts: [], qa: [], versions: [], createdAt: Date.now() });
 
   // 재료 ----------------------------------------------------------------------
   async function chatInfo(chatId, user) {
@@ -145,6 +149,7 @@ export function createStudio(api) {
 
   async function runStep(chatId, s, step, extra, user) {
     const st = await settings(user);
+    if (s.tool === 'check') return runCheck(chatId, s, step, extra, user, st);
     const guide = guideOf(st, s.kind);
     if (step === 'draft') {
       const g = await gather(chatId, s, user);
@@ -179,6 +184,31 @@ export function createStudio(api) {
     if (step === 'suggest' || step === 'enhance') {
       const messages = studioPrompt({ kind: s.kind, guide, step, target: s.target, session: s, question: String(extra.question || ''), answer: String(extra.answer || '') });
       return { session: s, options: normOptions(parseStudioJson(await callModel(s, messages, user))), sentChars: sent(messages) };
+    }
+    throw new Error('알 수 없는 단계입니다.');
+  }
+
+  // 전개 점검: 진단(재료 보냄) → 주고받기(진단·대화만 보냄)
+  async function runCheck(chatId, s, step, extra, user, st) {
+    if (step === 'diagnose') {
+      const g = await gather(chatId, s, user);
+      if (g.total > STUDIO_MAX_MATERIAL) throw new Error(`재료가 너무 깁니다(${g.total.toLocaleString()}자, 최대 ${STUDIO_MAX_MATERIAL.toLocaleString()}자). 범위를 줄여 주세요.`);
+      const messages = checkPrompt({ guide: guideOf(st, 'check'), step, sections: g.sections, session: s });
+      const out = normCheck(parseStudioJson(await callModel(s, messages, user)));
+      Object.assign(s, { diag: { summary: out.summary, issues: out.issues, options: out.options }, note: out.note, talk: [], stage: 2, materialNote: g.sections.map((x) => `${x.label} ${x.chars}자`).join(' · ') });
+      return { session: s, sentChars: sent(messages) };
+    }
+    if (step === 'talk') {
+      if (!s.diag) throw new Error('진단이 아직 없습니다.');
+      const message = String(extra.message || '').trim().slice(0, 4000);
+      if (!message) throw new Error('할 말을 적어 주세요.');
+      const messages = checkPrompt({ guide: guideOf(st, 'checkTalk'), step, session: s, message });
+      const o = parseStudioJson(await callModel(s, messages, user));
+      const reply = String(o.reply || '').trim().slice(0, 6000);
+      s.talk = [...(s.talk || []), { role: 'author', text: message }, { role: 'dramaturg', text: reply || '(답이 비었습니다)' }].slice(-40);
+      if (String(o.note || '').trim()) s.note = String(o.note).trim().slice(0, 2000);
+      s.stage = 3;
+      return { session: s, sentChars: sent(messages) };
     }
     throw new Error('알 수 없는 단계입니다.');
   }

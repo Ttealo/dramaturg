@@ -470,3 +470,16 @@ export function stateMeta(read, st, prevCast = []) {
     state: { time: st.time, place: st.place, met: st.met.slice(0, 60), src: st.src },
   };
 }
+
+// ── 사칭 방지: 사용자 캐릭터의 영역을 응답 직전에 다시 못 박는다 ──────────────────
+// 인터셉터 뒤에는 매크로가 풀리지 않으므로 {{user}} 대신 「사용자 턴을 쓰는 인물」로 가리킨다.
+export const AGENCY_PROMPT = `<user_agency>
+[U] = the user's character, the one written in the user turns. Only the user writes [U]. You run every other character, the world, events and outcomes.
+[U] domain = dialogue + thoughts + emotions + intentions + judgments + decisions + voluntary actions + time skips
+allowed_on_U = physical results of actions and events + involuntary bodily reflexes (flinch, sharp breath, trembling, coughing)
+- You may use anything stated in or directly implied by [U]'s latest input, including the mood it shows.
+- Do not describe how something feels to [U] (pain, warmth, fear, attraction) unless the input states it, a sexual scene is in progress, or an established in-story effect is pressing on [U]. Even then, show the pressure, never [U]'s response to it.
+- NEVER write [U]'s dialogue, thoughts, decisions, or voluntary actions that the input does not support.
+- Do not extend [U]'s declared action beyond its natural completion. Stop where [U] can react.
+- Characters may read [U] from visible cues in their own words. Their reading can be wrong and never becomes fact.
+</user_agency>`;
