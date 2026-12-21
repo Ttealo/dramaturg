@@ -1,5 +1,6 @@
 import { parseTag, chipModel, propsFromCode, formatLine, usesBody, findTags, TAG_NAME_RE, STANCE_AXES, stancePrompt, effectiveStance } from './core.js';
 import { setupStudio } from './studio-ui.js';
+import { setupViewers } from './viewers-ui.js';
 
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
 const CSS = `
@@ -132,6 +133,7 @@ export function setup(ctx) {
     ctx.sendToBackend({ requestId, type, chatId, ...extra });
   });
   const studio = setupStudio(ctx, { call, getChatId: () => chatId, onNotes: (n) => { if (data) { data.chatNotes = n; render(); } }, onChanged: () => load() });
+  const viewers = setupViewers(ctx, { call, getChatId: () => chatId });
   let studioBox = null;
   const offBackend = ctx.onBackendMessage((reply) => {
     const r = pending.get(reply?.requestId);
@@ -351,6 +353,7 @@ export function setup(ctx) {
         chip(len ? `분량 ${len.min}~${len.max}자` : '분량 안 정함', len ? 'ok' : ''),
         stanceSum() ? chip(`연기 수위 ${stanceSum().split(' · ').length}개 정함`, 'ok') : chip('연기 수위 안 정함', ''),
         noteCount() ? chip(`연출 메모 ${noteCount()}개`, 'ok') : null,
+        data.chatViewers ? chip(`시청자 채팅 ${data.chatViewers.every === 1 ? '매 턴' : `${data.chatViewers.every}턴마다`}`, 'ok') : null,
       ]),
       el('div', { class: 'dmt-row' }, [btn('🎭 작업실 열기', () => studio.open()), el('span', { class: 'dmt-muted', text: '인물·설정을 대화·기억·로어북에서 만들기' })]),
       el('div', { class: 'dmt-muted', text: '여기 위쪽 칸들은 지금 열린 채팅에만 적용됩니다. 아래 「보관함」은 모든 채팅이 함께 쓰는 묶음·JSX를 보관만 하는 곳이라, 보관함에 있어도 이 채팅에 넣어야 쓰입니다.' }),
@@ -501,12 +504,29 @@ export function setup(ctx) {
       render();
     };
     lenOn.onchange = saveLen;
+    const vw = data.chatViewers;
+    const vwOn = el('input', { type: 'checkbox', checked: !!vw });
+    const vwEvery = el('select', {}, [1, 2, 3].map((n) => el('option', { value: String(n), text: n === 1 ? '매 턴' : `${n}턴마다`, selected: (vw?.every ?? 2) === n })));
+    const saveVw = async () => {
+      const r = await call('setChat', { viewers: vwOn.checked ? { every: Number(vwEvery.value) } : null });
+      if (done(r, r.chatViewers ? `응답에 시청자 채팅을 ${r.chatViewers.every === 1 ? '매 턴' : `${r.chatViewers.every}턴마다`} 붙입니다.` : '시청자 채팅을 붙이지 않습니다.')) data.chatViewers = r.chatViewers;
+      render();
+    };
+    vwOn.onchange = saveVw;
+    vwEvery.onchange = saveVw;
     const keep = el('input', { type: 'number', min: 0, max: 50, value: String(data.ledgerKeep ?? 5), style: 'width:70px' });
-    root.append(fold('output', '응답 분량 · 기록장', `${len ? `${len.min}~${len.max}자` : '분량 안 정함'} · 기록장 최근 ${data.ledgerKeep ?? 5}개`, [
+    root.append(fold('output', '응답 분량 · 시청자 · 기록장', `${len ? `${len.min}~${len.max}자` : '분량 안 정함'}${vw ? ' · 시청자 채팅' : ''} · 기록장 최근 ${data.ledgerKeep ?? 5}개`, [
       el('div', { class: 'dmt-group', text: '응답 분량' }, [el('small', { text: '이 채팅만' })]),
       el('label', { class: 'dmt-switch' }, [lenOn, el('span', { text: '응답 분량 정하기' })]),
       len ? el('div', { class: 'dmt-row' }, [lmin, el('span', { class: 'dmt-muted', text: '~' }), lmax, el('span', { class: 'dmt-muted', text: '자' }), btn('저장', saveLen)]) : null,
       el('div', { class: 'dmt-muted', text: '본문 글자 수(공백 포함, 태그·HUD 제외)를 사용자 입력 바로 앞에 알려 줍니다. 직전 응답이 하한보다 많이 짧았으면 한 줄을 더 붙입니다. 모델의 최대 출력 토큰이 작으면 중간에 끊기니 프리셋에서 넉넉히(한국어 2,500자면 4,000 이상) 잡아 두세요.' }),
+      el('div', { class: 'dmt-group', text: '시청자 채팅' }, [el('small', { text: '이 채팅만' })]),
+      el('label', { class: 'dmt-switch' }, [vwOn, el('span', { text: '응답에 시청자 채팅 붙이기' })]),
+      el('div', { class: 'dmt-row' }, [vw ? vwEvery : null, btn('마지막 시청자 채팅 보기', async () => {
+        const r = await viewers.show();
+        if (r?.ok && !r.viewers) { done({ ok: true }, '마지막 응답에 시청자 채팅이 없습니다.'); render(); }
+      })]),
+      el('div', { class: 'dmt-muted', text: '정한 턴마다 모델이 응답 끝에 방송 채팅·후원 몇 줄을 같이 씁니다(모델 호출을 따로 하지 않음). 그 부분은 메시지에서 떼어 화면 오른쪽 아래 떠 있는 창에 보여 주고, 다음 턴부터는 프롬프트에서 뺍니다. 시청자는 이야기를 방송으로 보는 바깥 사람이라 이야기 속 인물은 모릅니다.' }),
       el('div', { class: 'dmt-group', text: '기록장 남기기' }, [el('small', { text: '모든 채팅 공통' })]),
       el('div', { class: 'dmt-row' }, [
         el('span', { class: 'dmt-muted', text: '기록장은 최근' }), keep, el('span', { class: 'dmt-muted', text: '개 응답 것만 프롬프트에' }),
@@ -1064,6 +1084,7 @@ export function setup(ctx) {
     render();
     if (chatId) load();
     studio.onChat();
+    viewers.onChat();
   });
   const offGen = ctx.events.on?.('GENERATION_ENDED', () => { diceCache.clear(); setTimeout(scan, 300); });
   tab.onActivate?.(() => { if (chatId) load(); });
@@ -1081,5 +1102,6 @@ export function setup(ctx) {
     for (const p of fileCache.values()) p.then((f) => URL.revokeObjectURL(f.url)).catch(() => {});
     removeStyle?.();
     studio.destroy();
+    viewers.destroy();
   };
 }

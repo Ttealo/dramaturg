@@ -286,3 +286,53 @@ test('상태 읽기: 묶음 저장 검사, 채팅 메타데이터 쓰기·지우
   assert.equal('dramaturg' in chats.get('c5').metadata, false, '묶음을 빼면 지움');
   assert.equal(chats.get('c5').metadata.other, 1);
 });
+
+test('시청자 채팅: n턴마다 지침, 지난 응답의 채팅은 빼고, 마지막 응답에서 읽기', async () => {
+  const api = fakeApi();
+  const s = createService(api);
+  const turns = (n) => {
+    const out = [{ role: 'system', content: 'intro' }];
+    for (let i = 1; i <= n; i++) {
+      out.push({ role: 'user', content: `입력 ${i}`, __isChatHistory: true, sourceMessageId: `u${i}` });
+      if (i < n) out.push({ role: 'assistant', content: `장면 ${i}\n<viewers>\n시청자${i}: ㅋㅋ\n</viewers>`, __isChatHistory: true, sourceMessageId: `a${i}` });
+    }
+    return out;
+  };
+  // 꺼져 있어도 지난 채팅은 프롬프트에서 뺀다
+  const off = await s.intercept(turns(2), ctx('normal'));
+  const offList = Array.isArray(off) ? off : off.messages;
+  assert.ok(!offList.some((m) => /<viewers/.test(m.content)), '지난 채팅 뺌');
+  assert.equal(offList.find((m) => m.sourceMessageId === 'a1').content, '장면 1');
+
+  const set = await s.run({ type: 'setChat', chatId: 'c1', viewers: { every: 2 } }, 'me');
+  assert.deepEqual(set.chatViewers, { every: 2 });
+  const has = (r) => (Array.isArray(r) ? r : r.messages).some((m) => /# Viewer chat/.test(m.content));
+  assert.equal(has(await s.intercept(turns(3), ctx('normal'))), false, '3턴째는 아님');
+  const r4 = await s.intercept(turns(4), ctx('normal'));
+  assert.equal(has(r4), true, '4턴째 지침');
+  const vt = r4.messages.find((m) => /# Viewer chat/.test(m.content)).content;
+  assert.match(vt, /30% romance-fantasy dopamine chasers/);
+  assert.match(vt, /20% spice hunters/);
+  assert.match(vt, /under 18, nobody sexualizes them/);
+  assert.ok(r4.breakdown.some((b) => b.name === '드라마투르그 · 시청자 채팅'));
+  assert.equal(has(await s.intercept(turns(4), ctx('continue'))), false, '이어 쓰기 제외');
+  // 지침은 사용자 입력 바로 앞
+  const list = r4.messages;
+  const at = list.findIndex((m) => /# Viewer chat/.test(m.content));
+  assert.equal(list[at + 1].sourceMessageId, 'u4');
+
+  // 마지막 응답에서 읽기
+  api.chat.getMessages = async () => [
+    { id: 'u1', is_user: true, content: '간다' },
+    { id: 'a9', is_user: false, swipe_id: 1, content: '장면\n<viewers>\n밤샘러: 와 미쳤다\n$5,000 큰손: 다음 화 가자\n- 그냥 한 줄\n</viewers>' },
+  ];
+  const v = await s.run({ type: 'viewersLatest', chatId: 'c1' }, 'me');
+  assert.equal(v.on, true);
+  assert.equal(v.viewers.messageId, 'a9');
+  assert.deepEqual(v.viewers.lines, [
+    { name: '밤샘러', text: '와 미쳤다', amount: 0 },
+    { name: '큰손', text: '다음 화 가자', amount: 5000 },
+    { name: '', text: '그냥 한 줄', amount: 0 },
+  ]);
+  assert.equal((await s.run({ type: 'setChat', chatId: 'c1', viewers: null }, 'me')).chatViewers, null);
+});

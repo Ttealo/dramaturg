@@ -582,6 +582,58 @@ export function lineDiff(a, b) {
   return [...x.slice(0, p).map((s) => ({ t: ' ', s })), ...mid, ...x.slice(x.length - q).map((s) => ({ t: ' ', s }))];
 }
 
+// ── 시청자 채팅 ─────────────────────────────────────────────────────────────
+// 본 응답 끝에 <viewers>…</viewers>로 방송 채팅·후원을 같이 쓰게 하고, 화면은 그 태그를 떼어 떠 있는 창에 보여 준다.
+// 설정: null = 끔, { every: 1|2|3 } = n턴마다(사용자 입력 수가 n의 배수인 턴).
+export const VIEWERS_TAG = 'viewers';
+export function normViewers(v) {
+  if (!v || typeof v !== 'object') return null;
+  const every = Number(v.every);
+  return { every: [1, 2, 3].includes(every) ? every : 2 };
+}
+
+// 이번 응답이 시청자 채팅을 쓸 턴인가: 대화 기록 속 사용자 메시지 수로 센다(스와이프·다시 생성에도 같음).
+export function viewersDue(messages, every) {
+  const n = (messages || []).filter((m) => m?.__isChatHistory === true && m.role === 'user').length;
+  return n > 0 && n % (every || 1) === 0;
+}
+
+export function viewersPrompt() {
+  return [
+    '# Viewer chat (dramaturg)',
+    'This story is being streamed live to an audience. After the story text is complete, append the live chat for this response at the very end, inside <viewers> and </viewers>:',
+    '- 6–10 lines, one per line, in the form `nickname: message`. Up to two of them may be donations, written as `$amount nickname: message` with an amount in Korean won (1000–50000), e.g. `$5000 밤샘시청자: 다음 화도 이 텐션 가자`.',
+    '- Viewers react to what just happened in this response. Short Korean live-stream chat tone with varied nicknames; donors get a little more to say.',
+    '- The audience is all adults. Mix these viewer types each time, roughly in this ratio (not every type every time):',
+    '  - 30% romance-fantasy dopamine chasers: obsessed with chemistry, ships, possessiveness, love triangles and tension; scream at every glance and touch, demand the couple get closer.',
+    '  - 20% spice hunters: dirty jokes and innuendo about the adult characters, thirst over looks and bodies, begging for the scene to go further. Crude but playful, like real adult stream chat.',
+    '  - 20% meme and joke posters: ㅋㅋ, puns, memes, roasting the situation.',
+    '  - 15% plot sleuths: theories, foreshadowing, guessing what comes next.',
+    '  - 10% emotional empathizers: worry, tears, protective feelings toward a character.',
+    '  - 5% grumpy veterans: backseat critique, cynical takes, "called it".',
+    '- Sexual jokes are only ever about adult characters. If a character is or looks under 18, nobody sexualizes them.',
+    '- They know only what this story has shown. Call characters by the names the story uses. Never mention AI, roleplay, prompts, models or the user.',
+    '- The chat stands outside the story: no character notices it, the story text must be complete without it, and it does not count toward the response length.',
+  ].join('\n');
+}
+
+// 글 속 마지막 <viewers> 블록을 줄 목록으로. 후원 줄은 amount(원).
+export function parseViewers(text) {
+  const all = [...String(text || '').matchAll(/<viewers\b[^>]*>([\s\S]*?)<\/viewers\s*>/gi)];
+  if (!all.length) return null;
+  const lines = [];
+  for (const raw of all[all.length - 1][1].split('\n')) {
+    const s = raw.trim().replace(/^[-*•]\s*/, '').replace(/^`|`$/g, '');
+    if (!s) continue;
+    const m = /^(?:\$\s?([\d,]+)\s*원?\s+)?([^:：]{1,24})\s*[:：]\s*(.+)$/.exec(s);
+    if (m) {
+      const amount = m[1] ? Number(m[1].replace(/,/g, '')) : 0;
+      lines.push({ name: m[2].trim(), text: m[3].trim(), amount: Number.isFinite(amount) && amount > 0 ? amount : 0 });
+    } else lines.push({ name: '', text: s, amount: 0 });
+  }
+  return lines.length ? lines.slice(0, 30) : null;
+}
+
 // 드라마투르그 작업실 · 화면. 오른쪽 도킹 패널 + 입력창 「부가 기능」 버튼 + 설정 탭의 작업실 칸.
 const STUDIO_CSS = `
 .dst{display:flex;flex-direction:column;height:100%;min-height:0;font-size:13px;color:var(--lumiverse-text);background:var(--lumiverse-fill-subtle)}
@@ -1373,6 +1425,124 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
 }
 
 
+// 드라마투르그 · 시청자 채팅 떠 있는 창.
+// 응답 속 <viewers> 태그는 메시지에서 떼어 내고(태그 인터셉터), 마지막 응답의 것을 화면 오른쪽 아래 창에 흘려 보여 준다.
+const VW_CSS = `
+:host{all:initial}
+.box{position:fixed;right:16px;bottom:96px;z-index:2147483000;width:300px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;
+  background:var(--lumiverse-bg-elevated,var(--lumiverse-fill,#1d1d22));color:var(--lumiverse-text,#eee);border:1px solid var(--lumiverse-border,#444);
+  border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.35);font:13px/1.45 system-ui,sans-serif;overflow:hidden}
+.head{display:flex;align-items:center;gap:6px;padding:7px 10px;background:var(--lumiverse-fill-subtle,rgba(255,255,255,.04));border-bottom:1px solid var(--lumiverse-border,#444);cursor:pointer;user-select:none}
+.head b{flex:1;font-size:12px;font-weight:600}
+.live{font-size:10px;font-weight:700;color:#fff;background:#e5484d;border-radius:4px;padding:0 5px}
+.head button{border:0;background:transparent;color:inherit;font:14px/1 system-ui;cursor:pointer;padding:2px 6px;border-radius:6px;opacity:.75}
+.head button:hover{opacity:1;background:rgba(127,127,127,.18)}
+.list{display:flex;flex-direction:column;gap:3px;padding:8px 10px;max-height:300px;overflow-y:auto}
+.ln{word-break:break-word;animation:in .25s ease-out both}
+.ln .nm{font-weight:600;margin-right:6px}
+.don{margin:3px 0;padding:6px 8px;border-radius:8px;background:linear-gradient(90deg,rgba(255,180,0,.22),rgba(255,120,0,.12));border:1px solid rgba(255,170,0,.45)}
+.don .amt{display:block;font-size:11px;font-weight:700;color:#f5a400}
+.mini{position:fixed;right:16px;bottom:96px;z-index:2147483000;border:1px solid var(--lumiverse-border,#444);border-radius:99px;padding:5px 11px;cursor:pointer;
+  background:var(--lumiverse-bg-elevated,var(--lumiverse-fill,#1d1d22));color:var(--lumiverse-text,#eee);font:12px/1.2 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.3)}
+@keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+`;
+
+const hue = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
+const won = (n) => `${Number(n).toLocaleString('ko-KR')}원`;
+
+export function setupViewers(ctx, { call, getChatId }) {
+  let host = null, shadow = null, minimized = false, dismissed = null, timer = null, current = null, drawSeq = 0;
+  const keyOf = (v) => `${v.messageId}:${v.swipe}`;
+
+  function ensure() {
+    if (host?.isConnected) return;
+    host = document.createElement('div');
+    host.setAttribute('data-dramaturg-viewers', '');
+    shadow = host.attachShadow({ mode: 'open' });
+    document.body.append(host);
+  }
+  function hide() { clearTimeout(timer); drawSeq++; host?.remove(); host = null; shadow = null; }
+  const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  function line(x) {
+    const nm = mk('span', 'nm', x.name || '익명');
+    nm.style.color = `hsl(${hue(x.name || '익명')} 70% 62%)`;
+    if (x.amount > 0) {
+      const d = mk('div', 'ln don');
+      d.append(mk('span', 'amt', `💰 ${won(x.amount)} 후원`), nm, mk('span', '', x.text));
+      return d;
+    }
+    const d = mk('div', 'ln');
+    if (x.name) d.append(nm);
+    d.append(mk('span', '', x.text));
+    return d;
+  }
+
+  function draw(v, animate) {
+    ensure();
+    const seq = ++drawSeq;
+    const style = mk('style', '', VW_CSS);
+    if (minimized) {
+      const pill = mk('div', 'mini', `📺 시청자 채팅 ${v.lines.length}`);
+      pill.title = '펼치기';
+      pill.onclick = () => { minimized = false; draw(v, false); };
+      shadow.replaceChildren(style, pill);
+      return;
+    }
+    const box = mk('div', 'box');
+    const head = mk('div', 'head');
+    const min = mk('button', '', '–'); min.title = '접기';
+    const close = mk('button', '', '×'); close.title = '닫기(다음 시청자 채팅 때 다시 뜹니다)';
+    head.append(mk('span', 'live', 'LIVE'), mk('b', '', '시청자 채팅'), min, close);
+    min.onclick = (e) => { e.stopPropagation(); minimized = true; draw(v, false); };
+    close.onclick = (e) => { e.stopPropagation(); dismissed = keyOf(v); hide(); };
+    head.onclick = () => { minimized = true; draw(v, false); };
+    const list = mk('div', 'list');
+    box.append(head, list);
+    shadow.replaceChildren(style, box);
+    if (!animate) { for (const x of v.lines) list.append(line(x)); list.scrollTop = list.scrollHeight; return; }
+    // 방송 채팅처럼 한 줄씩 흘린다.
+    let i = 0;
+    const step = () => {
+      if (seq !== drawSeq || i >= v.lines.length) return;
+      list.append(line(v.lines[i++]));
+      list.scrollTop = list.scrollHeight;
+      timer = setTimeout(step, 380 + Math.random() * 420);
+    };
+    step();
+  }
+
+  // force: 설정 화면의 「마지막 시청자 채팅 보기」. 끈 채팅·닫은 창도 다시 연다.
+  async function refresh(force = false) {
+    const id = getChatId();
+    if (!id) { hide(); return { ok: true, viewers: null }; }
+    const r = await call('viewersLatest', { chatId: id });
+    if (id !== getChatId()) return r;
+    if (!r.ok || !r.viewers || (!force && !r.on)) { if (!force) hide(); return r; }
+    const k = keyOf(r.viewers);
+    if (!force && dismissed === k) return r;
+    if (force) { dismissed = null; minimized = false; }
+    const same = current && keyOf(current) === k && host?.isConnected;
+    current = r.viewers;
+    if (!same || force) draw(r.viewers, !same);
+    return r;
+  }
+  let queued = null;
+  const queue = (ms = 700) => { clearTimeout(queued); queued = setTimeout(() => refresh().catch(() => {}), ms); };
+
+  const offTag = ctx.messages.registerTagInterceptor({ tagName: VIEWERS_TAG, removeFromMessage: true }, (p) => {
+    if (p?.chatId && p.chatId === getChatId()) queue();
+  });
+  const offGen = ctx.events.on?.('GENERATION_ENDED', () => queue(500));
+
+  return {
+    show: () => refresh(true),
+    onChat: () => { dismissed = null; current = null; hide(); },
+    destroy: () => { clearTimeout(queued); offTag?.(); offGen?.(); hide(); },
+  };
+}
+
+
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
 const CSS = `
 .dmt-root{padding:12px;display:flex;flex-direction:column;gap:12px;font-size:13px;color:var(--lumiverse-text)}
@@ -1504,6 +1674,7 @@ export function setup(ctx) {
     ctx.sendToBackend({ requestId, type, chatId, ...extra });
   });
   const studio = setupStudio(ctx, { call, getChatId: () => chatId, onNotes: (n) => { if (data) { data.chatNotes = n; render(); } }, onChanged: () => load() });
+  const viewers = setupViewers(ctx, { call, getChatId: () => chatId });
   let studioBox = null;
   const offBackend = ctx.onBackendMessage((reply) => {
     const r = pending.get(reply?.requestId);
@@ -1723,6 +1894,7 @@ export function setup(ctx) {
         chip(len ? `분량 ${len.min}~${len.max}자` : '분량 안 정함', len ? 'ok' : ''),
         stanceSum() ? chip(`연기 수위 ${stanceSum().split(' · ').length}개 정함`, 'ok') : chip('연기 수위 안 정함', ''),
         noteCount() ? chip(`연출 메모 ${noteCount()}개`, 'ok') : null,
+        data.chatViewers ? chip(`시청자 채팅 ${data.chatViewers.every === 1 ? '매 턴' : `${data.chatViewers.every}턴마다`}`, 'ok') : null,
       ]),
       el('div', { class: 'dmt-row' }, [btn('🎭 작업실 열기', () => studio.open()), el('span', { class: 'dmt-muted', text: '인물·설정을 대화·기억·로어북에서 만들기' })]),
       el('div', { class: 'dmt-muted', text: '여기 위쪽 칸들은 지금 열린 채팅에만 적용됩니다. 아래 「보관함」은 모든 채팅이 함께 쓰는 묶음·JSX를 보관만 하는 곳이라, 보관함에 있어도 이 채팅에 넣어야 쓰입니다.' }),
@@ -1873,12 +2045,29 @@ export function setup(ctx) {
       render();
     };
     lenOn.onchange = saveLen;
+    const vw = data.chatViewers;
+    const vwOn = el('input', { type: 'checkbox', checked: !!vw });
+    const vwEvery = el('select', {}, [1, 2, 3].map((n) => el('option', { value: String(n), text: n === 1 ? '매 턴' : `${n}턴마다`, selected: (vw?.every ?? 2) === n })));
+    const saveVw = async () => {
+      const r = await call('setChat', { viewers: vwOn.checked ? { every: Number(vwEvery.value) } : null });
+      if (done(r, r.chatViewers ? `응답에 시청자 채팅을 ${r.chatViewers.every === 1 ? '매 턴' : `${r.chatViewers.every}턴마다`} 붙입니다.` : '시청자 채팅을 붙이지 않습니다.')) data.chatViewers = r.chatViewers;
+      render();
+    };
+    vwOn.onchange = saveVw;
+    vwEvery.onchange = saveVw;
     const keep = el('input', { type: 'number', min: 0, max: 50, value: String(data.ledgerKeep ?? 5), style: 'width:70px' });
-    root.append(fold('output', '응답 분량 · 기록장', `${len ? `${len.min}~${len.max}자` : '분량 안 정함'} · 기록장 최근 ${data.ledgerKeep ?? 5}개`, [
+    root.append(fold('output', '응답 분량 · 시청자 · 기록장', `${len ? `${len.min}~${len.max}자` : '분량 안 정함'}${vw ? ' · 시청자 채팅' : ''} · 기록장 최근 ${data.ledgerKeep ?? 5}개`, [
       el('div', { class: 'dmt-group', text: '응답 분량' }, [el('small', { text: '이 채팅만' })]),
       el('label', { class: 'dmt-switch' }, [lenOn, el('span', { text: '응답 분량 정하기' })]),
       len ? el('div', { class: 'dmt-row' }, [lmin, el('span', { class: 'dmt-muted', text: '~' }), lmax, el('span', { class: 'dmt-muted', text: '자' }), btn('저장', saveLen)]) : null,
       el('div', { class: 'dmt-muted', text: '본문 글자 수(공백 포함, 태그·HUD 제외)를 사용자 입력 바로 앞에 알려 줍니다. 직전 응답이 하한보다 많이 짧았으면 한 줄을 더 붙입니다. 모델의 최대 출력 토큰이 작으면 중간에 끊기니 프리셋에서 넉넉히(한국어 2,500자면 4,000 이상) 잡아 두세요.' }),
+      el('div', { class: 'dmt-group', text: '시청자 채팅' }, [el('small', { text: '이 채팅만' })]),
+      el('label', { class: 'dmt-switch' }, [vwOn, el('span', { text: '응답에 시청자 채팅 붙이기' })]),
+      el('div', { class: 'dmt-row' }, [vw ? vwEvery : null, btn('마지막 시청자 채팅 보기', async () => {
+        const r = await viewers.show();
+        if (r?.ok && !r.viewers) { done({ ok: true }, '마지막 응답에 시청자 채팅이 없습니다.'); render(); }
+      })]),
+      el('div', { class: 'dmt-muted', text: '정한 턴마다 모델이 응답 끝에 방송 채팅·후원 몇 줄을 같이 씁니다(모델 호출을 따로 하지 않음). 그 부분은 메시지에서 떼어 화면 오른쪽 아래 떠 있는 창에 보여 주고, 다음 턴부터는 프롬프트에서 뺍니다. 시청자는 이야기를 방송으로 보는 바깥 사람이라 이야기 속 인물은 모릅니다.' }),
       el('div', { class: 'dmt-group', text: '기록장 남기기' }, [el('small', { text: '모든 채팅 공통' })]),
       el('div', { class: 'dmt-row' }, [
         el('span', { class: 'dmt-muted', text: '기록장은 최근' }), keep, el('span', { class: 'dmt-muted', text: '개 응답 것만 프롬프트에' }),
@@ -2436,6 +2625,7 @@ export function setup(ctx) {
     render();
     if (chatId) load();
     studio.onChat();
+    viewers.onChat();
   });
   const offGen = ctx.events.on?.('GENERATION_ENDED', () => { diceCache.clear(); setTimeout(scan, 300); });
   tab.onActivate?.(() => { if (chatId) load(); });
@@ -2453,5 +2643,6 @@ export function setup(ctx) {
     for (const p of fileCache.values()) p.then((f) => URL.revokeObjectURL(f.url)).catch(() => {});
     removeStyle?.();
     studio.destroy();
+    viewers.destroy();
   };
 }

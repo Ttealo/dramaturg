@@ -11,7 +11,7 @@ const join = async (names) =>
 
 await mkdir('dist', { recursive: true });
 await writeFile('dist/backend.js', await join(['core', 'studio', 'studio-service', 'service', 'backend']));
-await writeFile('dist/frontend.js', await join(['core', 'studio-ui', 'frontend']));
+await writeFile('dist/frontend.js', await join(['core', 'studio-ui', 'viewers-ui', 'frontend']));
 console.log('built dist/backend.js, dist/frontend.js');
 
 if (process.argv.includes('--runtime')) {

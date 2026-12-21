@@ -582,6 +582,58 @@ export function lineDiff(a, b) {
   return [...x.slice(0, p).map((s) => ({ t: ' ', s })), ...mid, ...x.slice(x.length - q).map((s) => ({ t: ' ', s }))];
 }
 
+// ── 시청자 채팅 ─────────────────────────────────────────────────────────────
+// 본 응답 끝에 <viewers>…</viewers>로 방송 채팅·후원을 같이 쓰게 하고, 화면은 그 태그를 떼어 떠 있는 창에 보여 준다.
+// 설정: null = 끔, { every: 1|2|3 } = n턴마다(사용자 입력 수가 n의 배수인 턴).
+export const VIEWERS_TAG = 'viewers';
+export function normViewers(v) {
+  if (!v || typeof v !== 'object') return null;
+  const every = Number(v.every);
+  return { every: [1, 2, 3].includes(every) ? every : 2 };
+}
+
+// 이번 응답이 시청자 채팅을 쓸 턴인가: 대화 기록 속 사용자 메시지 수로 센다(스와이프·다시 생성에도 같음).
+export function viewersDue(messages, every) {
+  const n = (messages || []).filter((m) => m?.__isChatHistory === true && m.role === 'user').length;
+  return n > 0 && n % (every || 1) === 0;
+}
+
+export function viewersPrompt() {
+  return [
+    '# Viewer chat (dramaturg)',
+    'This story is being streamed live to an audience. After the story text is complete, append the live chat for this response at the very end, inside <viewers> and </viewers>:',
+    '- 6–10 lines, one per line, in the form `nickname: message`. Up to two of them may be donations, written as `$amount nickname: message` with an amount in Korean won (1000–50000), e.g. `$5000 밤샘시청자: 다음 화도 이 텐션 가자`.',
+    '- Viewers react to what just happened in this response. Short Korean live-stream chat tone with varied nicknames; donors get a little more to say.',
+    '- The audience is all adults. Mix these viewer types each time, roughly in this ratio (not every type every time):',
+    '  - 30% romance-fantasy dopamine chasers: obsessed with chemistry, ships, possessiveness, love triangles and tension; scream at every glance and touch, demand the couple get closer.',
+    '  - 20% spice hunters: dirty jokes and innuendo about the adult characters, thirst over looks and bodies, begging for the scene to go further. Crude but playful, like real adult stream chat.',
+    '  - 20% meme and joke posters: ㅋㅋ, puns, memes, roasting the situation.',
+    '  - 15% plot sleuths: theories, foreshadowing, guessing what comes next.',
+    '  - 10% emotional empathizers: worry, tears, protective feelings toward a character.',
+    '  - 5% grumpy veterans: backseat critique, cynical takes, "called it".',
+    '- Sexual jokes are only ever about adult characters. If a character is or looks under 18, nobody sexualizes them.',
+    '- They know only what this story has shown. Call characters by the names the story uses. Never mention AI, roleplay, prompts, models or the user.',
+    '- The chat stands outside the story: no character notices it, the story text must be complete without it, and it does not count toward the response length.',
+  ].join('\n');
+}
+
+// 글 속 마지막 <viewers> 블록을 줄 목록으로. 후원 줄은 amount(원).
+export function parseViewers(text) {
+  const all = [...String(text || '').matchAll(/<viewers\b[^>]*>([\s\S]*?)<\/viewers\s*>/gi)];
+  if (!all.length) return null;
+  const lines = [];
+  for (const raw of all[all.length - 1][1].split('\n')) {
+    const s = raw.trim().replace(/^[-*•]\s*/, '').replace(/^`|`$/g, '');
+    if (!s) continue;
+    const m = /^(?:\$\s?([\d,]+)\s*원?\s+)?([^:：]{1,24})\s*[:：]\s*(.+)$/.exec(s);
+    if (m) {
+      const amount = m[1] ? Number(m[1].replace(/,/g, '')) : 0;
+      lines.push({ name: m[2].trim(), text: m[3].trim(), amount: Number.isFinite(amount) && amount > 0 ? amount : 0 });
+    } else lines.push({ name: '', text: s, amount: 0 });
+  }
+  return lines.length ? lines.slice(0, 30) : null;
+}
+
 // 드라마투르그 작업실 · 순수 함수(지침 기본값, 재료 글, 프롬프트, 응답 읽기). 앱 API는 쓰지 않는다.
 
 export const STUDIO_KINDS = { person: '인물', setting: '설정' };
@@ -1478,6 +1530,7 @@ export function createService(api) {
       length: normLength(raw?.length),
       notes: normNotes(raw?.notes),
       stance: normStance(raw?.stance, raw?.agency),
+      viewers: normViewers(raw?.viewers),
     };
     c.enabled.set(chatId, rec);
     return rec;
@@ -1601,8 +1654,11 @@ export function createService(api) {
       const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
       const hasNotes = !!rec.notes.once || rec.notes.keep.some((x) => x.on);
       const hasStance = Object.values(rec.stance).some((v) => v != null);
-      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance) return messages;
+      // 지난 응답의 시청자 채팅은 끈 뒤에도 프롬프트에서 뺀다.
+      const oldViewers = Array.isArray(messages) && messages.some((m) => m?.__isChatHistory === true && m.role === 'assistant' && typeof m.content === 'string' && /<viewers\b/i.test(m.content));
+      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance && !rec.viewers && !oldViewers) return messages;
       let list = Array.isArray(messages) ? messages : [];
+      if (oldViewers) list = trimLedgers(list, [VIEWERS_TAG], 0);
       // 상태 읽기: 자르기 전 대화 기록으로 채팅 메타데이터를 맞춘다(뒤에 도는 다른 확장이 읽음).
       if (active.some((x) => x.read) && !context.isDryRun) {
         try { await syncMeta(chatId, user, historyAsChat(list)); } catch (e) { try { api.log?.warn?.(`드라마투르그: 상태를 쓰지 못했습니다 — ${e?.message || e}`); } catch {} }
@@ -1673,6 +1729,13 @@ export function createService(api) {
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 분량' });
       }
+      // 시청자 채팅: n턴마다. 이어 쓰기에는 넣지 않는다.
+      if (rec.viewers && gen !== 'continue' && viewersDue(list, rec.viewers.every)) {
+        const r = injectJudgment(list, viewersPrompt());
+        list = r.messages;
+        for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 시청자 채팅' });
+      }
       // 연기 수위(사칭·세계·인물·유저 취급): 사용자 입력 바로 앞, 맨 마지막에. 세계·인물은 모델별 보정을 더한다.
       if (hasStance) {
         const model = await modelOf(context.connectionId, user);
@@ -1720,6 +1783,7 @@ export function createService(api) {
         out.chatJudgment = rec.judgment;
         out.chatSets = rec.sets.filter((id) => c.sets.has(id));
         out.chatLength = rec.length;
+        out.chatViewers = rec.viewers;
         out.chatNotes = rec.notes;
         out.chatStance = rec.stance;
         try { out.chatState = (await api.chats?.get?.(chatId, user))?.metadata?.dramaturg || null; } catch { out.chatState = null; }
@@ -1763,6 +1827,7 @@ export function createService(api) {
         const c = await userCache(user);
         const patch = {};
         if (typeof payload.judgment === 'boolean') patch.judgment = payload.judgment;
+        if ('viewers' in payload) patch.viewers = normViewers(payload.viewers);
         if (payload.stance && typeof payload.stance === 'object') patch.stance = normStance({ ...(await chatRec(chatId, user)).stance, ...payload.stance });
         if (Array.isArray(payload.sets)) patch.sets = [...new Set(payload.sets.filter((id) => validId(id) && c.sets.has(id)))];
         if ('length' in payload) {
@@ -1776,7 +1841,17 @@ export function createService(api) {
         const rec = await saveChatRec(chatId, user, patch);
         let chatState = null;
         if ('sets' in patch) { try { chatState = await syncMeta(chatId, user); } catch {} }
-        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatStance: rec.stance, ...('sets' in patch ? { chatState } : {}) };
+        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatStance: rec.stance, chatViewers: rec.viewers, ...('sets' in patch ? { chatState } : {}) };
+      }
+      case 'viewersLatest': {
+        // 마지막 응답의 시청자 채팅(화면의 떠 있는 창용).
+        if (!validId(chatId)) return { viewers: null };
+        const rec = await chatRec(chatId, user);
+        let list = null;
+        try { list = await api.chat.getMessages(chatId); } catch {}
+        const last = Array.isArray(list) ? [...list].reverse().find((m) => m && m.is_user !== true && typeof m.content === 'string') : null;
+        const lines = last ? parseViewers(last.content) : null;
+        return { on: !!rec.viewers, viewers: lines ? { messageId: last.id, swipe: last.swipe_id ?? 0, lines } : null };
       }
       case 'setExclude': {
         const pid = payload.presetId;

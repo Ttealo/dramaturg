@@ -581,3 +581,55 @@ export function lineDiff(a, b) {
   }
   return [...x.slice(0, p).map((s) => ({ t: ' ', s })), ...mid, ...x.slice(x.length - q).map((s) => ({ t: ' ', s }))];
 }
+
+// ── 시청자 채팅 ─────────────────────────────────────────────────────────────
+// 본 응답 끝에 <viewers>…</viewers>로 방송 채팅·후원을 같이 쓰게 하고, 화면은 그 태그를 떼어 떠 있는 창에 보여 준다.
+// 설정: null = 끔, { every: 1|2|3 } = n턴마다(사용자 입력 수가 n의 배수인 턴).
+export const VIEWERS_TAG = 'viewers';
+export function normViewers(v) {
+  if (!v || typeof v !== 'object') return null;
+  const every = Number(v.every);
+  return { every: [1, 2, 3].includes(every) ? every : 2 };
+}
+
+// 이번 응답이 시청자 채팅을 쓸 턴인가: 대화 기록 속 사용자 메시지 수로 센다(스와이프·다시 생성에도 같음).
+export function viewersDue(messages, every) {
+  const n = (messages || []).filter((m) => m?.__isChatHistory === true && m.role === 'user').length;
+  return n > 0 && n % (every || 1) === 0;
+}
+
+export function viewersPrompt() {
+  return [
+    '# Viewer chat (dramaturg)',
+    'This story is being streamed live to an audience. After the story text is complete, append the live chat for this response at the very end, inside <viewers> and </viewers>:',
+    '- 6–10 lines, one per line, in the form `nickname: message`. Up to two of them may be donations, written as `$amount nickname: message` with an amount in Korean won (1000–50000), e.g. `$5000 밤샘시청자: 다음 화도 이 텐션 가자`.',
+    '- Viewers react to what just happened in this response. Short Korean live-stream chat tone with varied nicknames; donors get a little more to say.',
+    '- The audience is all adults. Mix these viewer types each time, roughly in this ratio (not every type every time):',
+    '  - 30% romance-fantasy dopamine chasers: obsessed with chemistry, ships, possessiveness, love triangles and tension; scream at every glance and touch, demand the couple get closer.',
+    '  - 20% spice hunters: dirty jokes and innuendo about the adult characters, thirst over looks and bodies, begging for the scene to go further. Crude but playful, like real adult stream chat.',
+    '  - 20% meme and joke posters: ㅋㅋ, puns, memes, roasting the situation.',
+    '  - 15% plot sleuths: theories, foreshadowing, guessing what comes next.',
+    '  - 10% emotional empathizers: worry, tears, protective feelings toward a character.',
+    '  - 5% grumpy veterans: backseat critique, cynical takes, "called it".',
+    '- Sexual jokes are only ever about adult characters. If a character is or looks under 18, nobody sexualizes them.',
+    '- They know only what this story has shown. Call characters by the names the story uses. Never mention AI, roleplay, prompts, models or the user.',
+    '- The chat stands outside the story: no character notices it, the story text must be complete without it, and it does not count toward the response length.',
+  ].join('\n');
+}
+
+// 글 속 마지막 <viewers> 블록을 줄 목록으로. 후원 줄은 amount(원).
+export function parseViewers(text) {
+  const all = [...String(text || '').matchAll(/<viewers\b[^>]*>([\s\S]*?)<\/viewers\s*>/gi)];
+  if (!all.length) return null;
+  const lines = [];
+  for (const raw of all[all.length - 1][1].split('\n')) {
+    const s = raw.trim().replace(/^[-*•]\s*/, '').replace(/^`|`$/g, '');
+    if (!s) continue;
+    const m = /^(?:\$\s?([\d,]+)\s*원?\s+)?([^:：]{1,24})\s*[:：]\s*(.+)$/.exec(s);
+    if (m) {
+      const amount = m[1] ? Number(m[1].replace(/,/g, '')) : 0;
+      lines.push({ name: m[2].trim(), text: m[3].trim(), amount: Number.isFinite(amount) && amount > 0 ? amount : 0 });
+    } else lines.push({ name: '', text: s, amount: 0 });
+  }
+  return lines.length ? lines.slice(0, 30) : null;
+}

@@ -1,4 +1,4 @@
-import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta, normStance, effectiveStance, stancePrompt } from './core.js';
+import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta, normStance, effectiveStance, stancePrompt, VIEWERS_TAG, normViewers, viewersDue, viewersPrompt, parseViewers } from './core.js';
 import { createStudio } from './studio-service.js';
 import { notePrompt, NOTE_MAX } from './studio.js';
 
@@ -85,6 +85,7 @@ export function createService(api) {
       length: normLength(raw?.length),
       notes: normNotes(raw?.notes),
       stance: normStance(raw?.stance, raw?.agency),
+      viewers: normViewers(raw?.viewers),
     };
     c.enabled.set(chatId, rec);
     return rec;
@@ -208,8 +209,11 @@ export function createService(api) {
       const active = rec.sets.map((id) => c.sets.get(id)).filter(Boolean).map((x) => resolveSet(c, x));
       const hasNotes = !!rec.notes.once || rec.notes.keep.some((x) => x.on);
       const hasStance = Object.values(rec.stance).some((v) => v != null);
-      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance) return messages;
+      // 지난 응답의 시청자 채팅은 끈 뒤에도 프롬프트에서 뺀다.
+      const oldViewers = Array.isArray(messages) && messages.some((m) => m?.__isChatHistory === true && m.role === 'assistant' && typeof m.content === 'string' && /<viewers\b/i.test(m.content));
+      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance && !rec.viewers && !oldViewers) return messages;
       let list = Array.isArray(messages) ? messages : [];
+      if (oldViewers) list = trimLedgers(list, [VIEWERS_TAG], 0);
       // 상태 읽기: 자르기 전 대화 기록으로 채팅 메타데이터를 맞춘다(뒤에 도는 다른 확장이 읽음).
       if (active.some((x) => x.read) && !context.isDryRun) {
         try { await syncMeta(chatId, user, historyAsChat(list)); } catch (e) { try { api.log?.warn?.(`드라마투르그: 상태를 쓰지 못했습니다 — ${e?.message || e}`); } catch {} }
@@ -280,6 +284,13 @@ export function createService(api) {
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 분량' });
       }
+      // 시청자 채팅: n턴마다. 이어 쓰기에는 넣지 않는다.
+      if (rec.viewers && gen !== 'continue' && viewersDue(list, rec.viewers.every)) {
+        const r = injectJudgment(list, viewersPrompt());
+        list = r.messages;
+        for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 시청자 채팅' });
+      }
       // 연기 수위(사칭·세계·인물·유저 취급): 사용자 입력 바로 앞, 맨 마지막에. 세계·인물은 모델별 보정을 더한다.
       if (hasStance) {
         const model = await modelOf(context.connectionId, user);
@@ -327,6 +338,7 @@ export function createService(api) {
         out.chatJudgment = rec.judgment;
         out.chatSets = rec.sets.filter((id) => c.sets.has(id));
         out.chatLength = rec.length;
+        out.chatViewers = rec.viewers;
         out.chatNotes = rec.notes;
         out.chatStance = rec.stance;
         try { out.chatState = (await api.chats?.get?.(chatId, user))?.metadata?.dramaturg || null; } catch { out.chatState = null; }
@@ -370,6 +382,7 @@ export function createService(api) {
         const c = await userCache(user);
         const patch = {};
         if (typeof payload.judgment === 'boolean') patch.judgment = payload.judgment;
+        if ('viewers' in payload) patch.viewers = normViewers(payload.viewers);
         if (payload.stance && typeof payload.stance === 'object') patch.stance = normStance({ ...(await chatRec(chatId, user)).stance, ...payload.stance });
         if (Array.isArray(payload.sets)) patch.sets = [...new Set(payload.sets.filter((id) => validId(id) && c.sets.has(id)))];
         if ('length' in payload) {
@@ -383,7 +396,17 @@ export function createService(api) {
         const rec = await saveChatRec(chatId, user, patch);
         let chatState = null;
         if ('sets' in patch) { try { chatState = await syncMeta(chatId, user); } catch {} }
-        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatStance: rec.stance, ...('sets' in patch ? { chatState } : {}) };
+        return { chatJudgment: rec.judgment, chatSets: rec.sets, chatLength: rec.length, chatStance: rec.stance, chatViewers: rec.viewers, ...('sets' in patch ? { chatState } : {}) };
+      }
+      case 'viewersLatest': {
+        // 마지막 응답의 시청자 채팅(화면의 떠 있는 창용).
+        if (!validId(chatId)) return { viewers: null };
+        const rec = await chatRec(chatId, user);
+        let list = null;
+        try { list = await api.chat.getMessages(chatId); } catch {}
+        const last = Array.isArray(list) ? [...list].reverse().find((m) => m && m.is_user !== true && typeof m.content === 'string') : null;
+        const lines = last ? parseViewers(last.content) : null;
+        return { on: !!rec.viewers, viewers: lines ? { messageId: last.id, swipe: last.swipe_id ?? 0, lines } : null };
       }
       case 'setExclude': {
         const pid = payload.presetId;
