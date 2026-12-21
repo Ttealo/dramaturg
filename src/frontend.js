@@ -1,6 +1,8 @@
 import { parseTag, chipModel, propsFromCode, formatLine, usesBody, findTags, TAG_NAME_RE, STANCE_AXES, stancePrompt, effectiveStance } from './core.js';
 import { setupStudio } from './studio-ui.js';
 import { setupViewers } from './viewers-ui.js';
+import { setupStory } from './story-ui.js';
+import { LORE_TAG } from './story.js';
 
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
 const CSS = `
@@ -134,6 +136,9 @@ export function setup(ctx) {
   });
   const studio = setupStudio(ctx, { call, getChatId: () => chatId, onNotes: (n) => { if (data) { data.chatNotes = n; render(); } }, onChanged: () => load() });
   const viewers = setupViewers(ctx, { call, getChatId: () => chatId });
+  const storyUi = setupStory({ call, getChatId: () => chatId, ask: (t, m) => confirmBox(t, m), onStatus: (text, error) => { status = { text, error: !!error }; render(); } });
+  // 응답 끝 연결란(<lore keys="…"></lore>)은 화면에 안 보이게 한다(저장된 글에는 남아 다음 턴에 쓰인다).
+  const offLore = ctx.messages.registerTagInterceptor({ tagName: LORE_TAG, removeFromMessage: true }, () => {});
   let studioBox = null;
   const offBackend = ctx.onBackendMessage((reply) => {
     const r = pending.get(reply?.requestId);
@@ -347,6 +352,7 @@ export function setup(ctx) {
     const overview = el('div', { class: 'dmt-sec' }, [
       el('h3', { text: '이 채팅 설정' }),
       el('div', { class: 'dmt-chips' }, [
+        chip(`이야기 구성 ${storyUi.isOn() ? '켜짐' : '꺼짐'}`, storyUi.isOn() ? 'ok' : ''),
         chip(`판정 ${data.chatJudgment ? '켜짐' : '꺼짐'}`, data.chatJudgment ? 'ok' : ''),
         chip(chosen.length ? `묶음 ${chosen.length}개 사용 중` : '묶음 없음', chosen.length ? 'ok' : 'off'),
         chip(linked ? '다른 확장과 연결됨' : '연결 안 됨', linked ? 'ok' : 'off'),
@@ -359,6 +365,7 @@ export function setup(ctx) {
       el('div', { class: 'dmt-muted', text: '여기 위쪽 칸들은 지금 열린 채팅에만 적용됩니다. 아래 「보관함」은 모든 채팅이 함께 쓰는 묶음·JSX를 보관만 하는 곳이라, 보관함에 있어도 이 채팅에 넣어야 쓰입니다.' }),
     ]);
     root.append(overview);
+    root.append(fold('story', '이야기 구성 (나레이터·세계관·캐릭터)', storyUi.summary(), [storyUi.element], { open: !storyUi.isOn(), sumClass: storyUi.isOn() ? 'dmt-sum-ok' : '' }));
 
     // 묶음: 쓰는 것 / 넣을 수 있는 것
     const usedRows = chosen.map((id, n) => {
@@ -1085,17 +1092,18 @@ export function setup(ctx) {
     if (chatId) load();
     studio.onChat();
     viewers.onChat();
+    storyUi.onChat();
   });
   const offGen = ctx.events.on?.('GENERATION_ENDED', () => { diceCache.clear(); setTimeout(scan, 300); });
   tab.onActivate?.(() => { if (chatId) load(); });
 
   render();
-  if (chatId) load();
+  if (chatId) { load(); storyUi.load().catch(() => {}); }
   refreshComponents().then(scan).catch(() => {});
 
   return () => {
     observer.disconnect();
-    offTag?.(); offBackend?.(); offSwitch?.(); offGen?.();
+    offTag?.(); offLore?.(); offBackend?.(); offSwitch?.(); offGen?.();
     for (const off of tagOffs.values()) { try { off(); } catch {} }
     for (const off of mounted.values()) { try { off(); } catch {} }
     cmpPreviewOff?.();

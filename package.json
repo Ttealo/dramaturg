@@ -1,11 +1,11 @@
 {
   "name": "dramaturg",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.js",
-    "test": "node --test test/core.test.js test/service.test.js test/studio.test.js"
+    "test": "node --test test/core.test.js test/service.test.js test/studio.test.js test/story.test.js"
   },
   "devDependencies": {
     "@twind/core": "^1.1.3",

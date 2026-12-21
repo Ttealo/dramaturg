@@ -1,5 +1,7 @@
 import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta, normStance, effectiveStance, stancePrompt, VIEWERS_TAG, normViewers, viewersDue, viewersPrompt, parseViewers } from './core.js';
 import { createStudio } from './studio-service.js';
+import { createStory } from './story-service.js';
+import { normStory, LORE_TAG } from './story.js';
 import { notePrompt, NOTE_MAX } from './studio.js';
 
 // 드라마투르그 · 백엔드 서비스. 저장은 확장 사용자별 저장소(userStorage)만 쓴다.
@@ -25,7 +27,20 @@ const MAX_EXAMPLES = 50000; // 예시 호출(화면 미리 보기용, 프롬프�
 const RESERVED_TAG = /^(check|dice)$/i;
 
 export function createService(api) {
-  const studio = createStudio(api, { tuneTargets, tuneWrite });
+  const studio = createStudio(api, { tuneTargets, tuneWrite, onSaved: (chatId, saved, kind, user) => story.onStudioSaved(chatId, saved, kind, user) });
+  const story = createStory(api, {
+    getStory: async (chatId, user) => (await chatRec(chatId, user)).story,
+    putStory: async (chatId, user, st) => { await saveChatRec(chatId, user, { story: normStory(st) }); },
+    callModel: async (messages, user, maxTokens = 3000) => {
+      const st = await readJson('studio/settings.json', user, {});
+      const req = { type: 'quiet', messages, parameters: { max_tokens: maxTokens, temperature: 0.3 }, userId: user };
+      if (st?.connectionId) req.connection_id = String(st.connectionId);
+      const r = await api.generate.quiet(req);
+      const text = typeof r === 'string' ? r : r?.content ?? '';
+      if (!String(text).trim()) throw new Error('모델 응답이 비었습니다.');
+      return String(text);
+    },
+  });
   const readJson = async (path, user, fallback) => {
     try {
       if (!(await api.userStorage.exists(path, user))) return fallback;
@@ -86,6 +101,7 @@ export function createService(api) {
       notes: normNotes(raw?.notes),
       stance: normStance(raw?.stance, raw?.agency),
       viewers: normViewers(raw?.viewers),
+      story: normStory(raw?.story),
     };
     c.enabled.set(chatId, rec);
     return rec;
@@ -211,7 +227,8 @@ export function createService(api) {
       const hasStance = Object.values(rec.stance).some((v) => v != null);
       // 지난 응답의 시청자 채팅은 끈 뒤에도 프롬프트에서 뺀다.
       const oldViewers = Array.isArray(messages) && messages.some((m) => m?.__isChatHistory === true && m.role === 'assistant' && typeof m.content === 'string' && /<viewers\b/i.test(m.content));
-      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance && !rec.viewers && !oldViewers) return messages;
+      const storyOn = rec.story?.on === true;
+      if (!rec.judgment && !active.length && !rec.length && !hasNotes && !hasStance && !rec.viewers && !oldViewers && !storyOn) return messages;
       let list = Array.isArray(messages) ? messages : [];
       if (oldViewers) list = trimLedgers(list, [VIEWERS_TAG], 0);
       // 상태 읽기: 자르기 전 대화 기록으로 채팅 메타데이터를 맞춘다(뒤에 도는 다른 확장이 읽음).
@@ -239,6 +256,20 @@ export function createService(api) {
       if (ledgerTags.length) list = trimLedgers(list, ledgerTags, c.settings.ledgerKeep);
 
       const breakdown = [];
+      // 이야기 구성: 나레이터·출연진은 첫 대화 기록 앞에, 연결란 규칙은 끝쪽에. 지난 lore 태그는 마지막 것만 남긴다.
+      let storyLink = '';
+      if (storyOn) {
+        list = trimLedgers(list, [LORE_TAG], 1);
+        const parts = await story.promptParts(chatId, user);
+        if (parts?.story) {
+          let at = list.findIndex((m) => m?.__isChatHistory === true);
+          if (at < 0) at = list.length;
+          list = list.slice();
+          list.splice(at, 0, { role: 'system', content: parts.story });
+          breakdown.push({ messageIndex: at, name: '드라마투르그 · 이야기' });
+        }
+        storyLink = parts?.link || '';
+      }
       const turn = rec.judgment ? lastUserTurn(list) : null;
       const d = turn ? await diceFor(chatId, turn, gen, user, context.isDryRun === true) : null;
       if (d) {
@@ -257,6 +288,12 @@ export function createService(api) {
         list = r.messages;
         for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
         if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 형식' });
+      }
+      if (storyLink) {
+        const r = injectJudgment(list, storyLink);
+        list = r.messages;
+        for (const b of breakdown) if (b.messageIndex >= r.at) b.messageIndex++;
+        if (r.at >= 0) breakdown.push({ messageIndex: r.at, name: '드라마투르그 · 연결' });
       }
       // 연출 메모: 1회 메모는 처음 쓰인 사용자 입력에 묶고, 새 입력이 오면 지운다(다시 생성·스와이프에는 남음).
       if (hasNotes) {
@@ -326,6 +363,7 @@ export function createService(api) {
   // 화면 요청 ----------------------------------------------------------------
   async function run(payload, user) {
     const chatId = payload.chatId;
+    if (typeof payload.type === 'string' && payload.type.startsWith('story')) return story.run(payload, user);
     switch (payload.type) {
       case 'load': {
         const c = await userCache(user);
@@ -702,7 +740,7 @@ export function createService(api) {
     cache.get(user)?.enabled.delete(chatId);
   }
 
-  return { intercept, macro, run, forgetChat };
+  return { intercept, macro, run, forgetChat, worldInfo: (ctx) => story.worldInfo(ctx) };
 }
 
 function cleanJsx(j) {

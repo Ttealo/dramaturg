@@ -1,9 +1,9 @@
 {
-  "version": "0.5.0",
+  "version": "0.6.0",
   "name": "드라마투르그",
   "identifier": "dramaturg",
   "author": "Ttealo",
-  "description": "채팅별 2d6 엔진 판정과 판정 칩, 응답 속 데이터 태그를 화면에서만 JSX로 그리는 묶음(JSX + 지침), 응답 분량, 상태 읽기, 그리고 대화·장기 기억·로어북을 재료로 인물·설정을 만드는 작업실.",
+  "description": "나레이터·세계관·캐릭터를 묶는 이야기 구성(압축 CAST + 응답 끝 키워드로 다음 턴 카드·로어북 부르기), 채팅별 2d6 엔진 판정과 판정 칩, 응답 속 데이터 태그를 화면에서만 JSX로 그리는 묶음(JSX + 지침), 응답 분량, 상태 읽기, 그리고 대화·장기 기억·로어북을 재료로 인물·설정을 만드는 작업실.",
   "permissions": [
     "interceptor",
     "macro_interceptor",

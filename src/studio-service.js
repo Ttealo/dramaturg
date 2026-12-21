@@ -395,6 +395,7 @@ export function createStudio(api, host = {}) {
         needChat();
         const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
         const saved = await saveResult(s, payload.dest || {}, user);
+        try { await host.onSaved?.(chatId, saved, s.kind, user); } catch (e) { try { api.log?.warn?.(`드라마투르그: 이야기 구성에 잇지 못했습니다 — ${e?.message || e}`); } catch {} }
         s.savedAs = saved; s.stage = 5;
         await saveSession(chatId, s, user);
         return { saved, session: s, sessions: await listSessions(chatId, user) };
