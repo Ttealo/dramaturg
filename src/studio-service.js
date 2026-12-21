@@ -1,0 +1,288 @@
+import { DEFAULT_STUDIO_GUIDES, STUDIO_MAX_MATERIAL, STUDIO_MAX_SESSIONS, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, normOptions, normDraft, mesExample, personEntryText } from './studio.js';
+
+// 드라마투르그 작업실 · 백엔드. 재료 모으기, 세션 저장, 모델 호출(버튼 누를 때만), 카드·로어북 저장.
+export function createStudio(api) {
+  const SID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+  const sid = () => `st${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const get = (p, user, fallback) => api.userStorage.getJson(p, { fallback, userId: user });
+  const put = (p, v, user) => api.userStorage.setJson(p, v, { userId: user, indent: 1 });
+
+  // 설정: 도구별 고친 지침(없으면 기본), 기본 연결
+  async function settings(user) {
+    const s = await get('studio/settings.json', user, {});
+    return { guides: { person: s?.guides?.person ?? null, setting: s?.guides?.setting ?? null }, connectionId: String(s?.connectionId || '') };
+  }
+  const guideOf = (s, kind) => s.guides[kind] || DEFAULT_STUDIO_GUIDES[kind] || DEFAULT_STUDIO_GUIDES.person;
+
+  // 세션 ----------------------------------------------------------------------
+  const indexPath = (chatId) => `studio/chats/${chatId}/index.json`;
+  const sessPath = (chatId, id) => `studio/chats/${chatId}/${id}.json`;
+  async function listSessions(chatId, user) {
+    const idx = await get(indexPath(chatId), user, []);
+    return Array.isArray(idx) ? idx : [];
+  }
+  const summary = (s) => ({ id: s.id, tool: s.tool, kind: s.kind, target: s.target, stage: s.stage, asked: (s.qa || []).filter((x) => x.a || x.skipped).length, savedAs: s.savedAs || null, updatedAt: s.updatedAt });
+  async function saveSession(chatId, s, user) {
+    s.updatedAt = Date.now();
+    await put(sessPath(chatId, s.id), s, user);
+    let idx = (await listSessions(chatId, user)).filter((x) => x.id !== s.id);
+    idx.unshift(summary(s));
+    const drop = idx.slice(STUDIO_MAX_SESSIONS);
+    idx = idx.slice(0, STUDIO_MAX_SESSIONS);
+    for (const d of drop) { try { await api.userStorage.delete(sessPath(chatId, d.id), user); } catch {} }
+    await put(indexPath(chatId), idx, user);
+    return s;
+  }
+  async function loadSession(chatId, id, user) {
+    if (!SID_RE.test(String(id || ''))) throw new Error('세션이 없습니다.');
+    const s = await get(sessPath(chatId, id), user, null);
+    if (!s) throw new Error('세션이 없습니다(지워졌을 수 있음).');
+    return s;
+  }
+  // 화면에서 고친 것만 받아 세션에 합친다(모델이 만든 칸은 화면에서 고친 값을 그대로 씀).
+  function mergeEdits(s, e = {}) {
+    if (e.kind && ['person', 'setting'].includes(e.kind)) s.kind = e.kind;
+    if ('target' in e) s.target = String(e.target || '').slice(0, 200);
+    if (e.materials && typeof e.materials === 'object') s.materials = e.materials;
+    if ('extra' in e) s.extra = String(e.extra || '').slice(0, 20000);
+    if ('connectionId' in e) s.connectionId = String(e.connectionId || '');
+    if (Number.isInteger(e.stage)) s.stage = Math.max(1, Math.min(5, e.stage));
+    if (e.draft) s.draft = normDraft(s.kind, e.draft);
+    if (Array.isArray(e.facts)) s.facts = normResult(s.kind, { facts: e.facts }).facts;
+    if (Array.isArray(e.qa)) s.qa = e.qa.slice(0, 60).map((x) => ({ q: String(x.q || '').slice(0, 500), a: String(x.a || '').slice(0, 4000), skipped: !!x.skipped }));
+    return s;
+  }
+  const newSession = (tool = 'make') => ({ id: sid(), tool, kind: 'person', target: '', stage: 1, extra: '', connectionId: '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: true, topK: 8, query: '' }, books: {}, state: true, card: false }, draft: null, facts: [], qa: [], versions: [], createdAt: Date.now() });
+
+  // 재료 ----------------------------------------------------------------------
+  async function chatInfo(chatId, user) {
+    const chat = await api.chats.get(chatId, user);
+    if (!chat) throw new Error('채팅을 찾지 못했습니다.');
+    let character = null;
+    if (chat.character_id && api.characters?.get) { try { character = await api.characters.get(chat.character_id, user); } catch {} }
+    return { chat, character };
+  }
+  // 이 채팅에 걸린 로어북: 캐릭터 카드 · 채팅 · 전체 적용
+  async function chatBooks(chat, character, user) {
+    const src = new Map();
+    for (const id of character?.extensions?.world_book_ids || []) src.set(id, '캐릭터 카드');
+    for (const id of chat?.metadata?.chat_world_book_ids || []) if (!src.has(id)) src.set(id, '채팅');
+    try { for (const id of (await api.world_books.getGlobal(user)) || []) if (!src.has(id)) src.set(id, '전체 적용'); } catch {}
+    const out = [];
+    for (const [id, from] of src) {
+      try {
+        const b = await api.world_books.get(id, user);
+        if (!b) continue;
+        const list = await api.world_books.entries.list(id, { limit: 500, userId: user });
+        out.push({ id, name: b.name, from, entries: (list?.data || []).filter((e) => !e.disabled).map((e) => ({ id: e.id, comment: e.comment || '', key: e.key || [], content: e.content || '' })) });
+      } catch {}
+    }
+    return out;
+  }
+  async function allBooks(user) {
+    try { return ((await api.world_books.list({ limit: 200, userId: user }))?.data || []).map((b) => ({ id: b.id, name: b.name })); } catch { return []; }
+  }
+
+  async function gather(chatId, s, user) {
+    const m = s.materials || {};
+    const { chat, character } = await chatInfo(chatId, user);
+    const raw = { extra: s.extra };
+    if (m.recent?.mode !== 'none') {
+      const list = await api.chat.getMessages(chatId);
+      raw.messages = pickMessages((list || []).map((x) => ({ is_user: !!x.is_user, name: x.name || '', content: typeof x.content === 'string' ? x.content : '' })), m.recent);
+    }
+    if (m.memory?.on) {
+      const query = String(m.memory.query || s.target || '').trim();
+      const topK = Math.max(1, Math.min(30, Number(m.memory.topK) || 8));
+      try {
+        if (api.memories?.cortex?.query && query) {
+          const r = await api.memories.cortex.query({ chatId, queryText: query, topK, includeRelationships: true, userId: user });
+          const names = query.split(/\s+/);
+          raw.memory = {
+            items: (r?.memories || []).map((x) => x.content).filter(Boolean),
+            entities: (r?.entityContext || []).filter((e) => names.some((n) => String(e.name).includes(n) || n.includes(e.name))).slice(0, 3),
+          };
+        } else if (api.chats?.getMemories) {
+          const r = await api.chats.getMemories(chatId, { topK, userId: user });
+          raw.memory = { items: (r?.chunks || []).map((x) => x.content).filter(Boolean), entities: [] };
+        }
+      } catch (e) { raw.memoryError = e?.message || String(e); }
+    }
+    const sel = m.books || {};
+    if (Object.values(sel).some((b) => b?.on)) {
+      const books = await chatBooks(chat, character, user);
+      raw.books = books.filter((b) => sel[b.id]?.on).map((b) => {
+        const pick = Array.isArray(sel[b.id].entries) ? new Set(sel[b.id].entries) : null;
+        return { id: b.id, name: b.name, entries: pick ? b.entries.filter((e) => pick.has(e.id)) : b.entries };
+      });
+    }
+    if (m.state) raw.state = chat.metadata?.dramaturg?.state || null;
+    if (m.card && character) raw.card = { name: character.name, description: character.description || '', personality: character.personality || '' };
+    const sections = materialSections(raw, { bodyOnly: m.bodyOnly !== false });
+    return { sections, total: sections.reduce((a, x) => a + x.chars, 0), memoryError: raw.memoryError || null };
+  }
+
+  // 모델 호출 -----------------------------------------------------------------
+  async function callModel(s, messages, user) {
+    const req = { type: 'quiet', messages };
+    if (s.connectionId) req.connection_id = s.connectionId;
+    const r = await api.generate.quiet({ ...req, userId: user });
+    const text = typeof r === 'string' ? r : r?.content ?? '';
+    if (!String(text).trim()) throw new Error('모델 응답이 비었습니다.');
+    return String(text);
+  }
+  // 작가가 정한 사실은 모델이 빠뜨려도 남긴다.
+  const keepAuthor = (old, fresh) => {
+    const mine = (old || []).filter((f) => f.kind === 'author');
+    const rest = fresh.filter((f) => f.kind !== 'author' && !mine.some((a) => a.text === f.text));
+    return [...mine, ...rest];
+  };
+  const sent = (messages) => messages.reduce((a, m) => a + [...m.content].length, 0);
+
+  async function runStep(chatId, s, step, extra, user) {
+    const st = await settings(user);
+    const guide = guideOf(st, s.kind);
+    if (step === 'draft') {
+      const g = await gather(chatId, s, user);
+      if (g.total > STUDIO_MAX_MATERIAL) throw new Error(`재료가 너무 깁니다(${g.total.toLocaleString()}자, 최대 ${STUDIO_MAX_MATERIAL.toLocaleString()}자). 범위를 줄여 주세요.`);
+      const messages = studioPrompt({ kind: s.kind, guide, step, target: s.target, sections: g.sections });
+      const out = normResult(s.kind, parseStudioJson(await callModel(s, messages, user)));
+      if (s.draft) s.versions = [...(s.versions || []), { at: Date.now(), draft: s.draft }].slice(-10);
+      Object.assign(s, { draft: out.draft, facts: keepAuthor(s.facts, out.facts), enough: out.enough, stage: 3, materialNote: g.sections.map((x) => `${x.label} ${x.chars}자`).join(' · ') });
+      s.qa = [...(s.qa || []).filter((x) => x.a || x.skipped), ...out.questions.map((q) => ({ q, a: '', skipped: false }))];
+      return { session: s, sentChars: sent(messages) };
+    }
+    if (step === 'revise') {
+      if (!s.draft) throw new Error('초안이 아직 없습니다.');
+      const messages = studioPrompt({ kind: s.kind, guide, step, target: s.target, session: s });
+      const out = normResult(s.kind, parseStudioJson(await callModel(s, messages, user)));
+      s.versions = [...(s.versions || []), { at: Date.now(), draft: s.draft }].slice(-10);
+      const answered = (s.qa || []).filter((x) => x.a || x.skipped);
+      const asked = new Set(answered.map((x) => x.q));
+      Object.assign(s, { draft: out.draft, facts: out.facts.length ? keepAuthor(s.facts, out.facts) : s.facts, enough: out.enough });
+      s.qa = [...answered, ...out.questions.filter((q) => !asked.has(q)).map((q) => ({ q, a: '', skipped: false }))];
+      return { session: s, sentChars: sent(messages) };
+    }
+    if (step === 'suggest' || step === 'enhance') {
+      const messages = studioPrompt({ kind: s.kind, guide, step, target: s.target, session: s, question: String(extra.question || ''), answer: String(extra.answer || '') });
+      return { session: s, options: normOptions(parseStudioJson(await callModel(s, messages, user))), sentChars: sent(messages) };
+    }
+    throw new Error('알 수 없는 단계입니다.');
+  }
+
+  // 저장 ----------------------------------------------------------------------
+  async function saveResult(s, dest, user) {
+    const d = s.draft;
+    if (!d?.name) throw new Error('이름이 비었습니다.');
+    let bookId = String(dest.bookId || '');
+    if (dest.to === 'card') {
+      if (s.kind !== 'person') throw new Error('설정은 캐릭터 카드로 저장하지 않습니다.');
+      const ch = await api.characters.create({ name: d.name, description: d.description, personality: d.personality, mes_example: mesExample(d.examples), creator_notes: '드라마투르그 작업실에서 만듦', tags: ['dramaturg'] }, user);
+      return { type: 'card', id: ch?.id || '', name: d.name };
+    }
+    if (dest.newBook) {
+      const b = await api.world_books.create({ name: String(dest.newBook).slice(0, 200), description: '드라마투르그 작업실에서 만듦' }, user);
+      bookId = b.id;
+    }
+    if (!bookId) throw new Error('저장할 로어북을 골라 주세요.');
+    const entry = s.kind === 'person'
+      ? { key: [d.name], content: personEntryText(d), comment: d.name }
+      : { key: d.keys?.length ? d.keys : [d.name], content: d.content, comment: d.name };
+    const e = await api.world_books.entries.create(bookId, entry, user);
+    return { type: 'entry', id: e?.id || '', bookId, name: d.name };
+  }
+
+  // 요청 ----------------------------------------------------------------------
+  async function run(payload, user) {
+    const chatId = payload.chatId;
+    const needChat = () => { if (typeof chatId !== 'string' || !/^[\w-]{1,80}$/.test(chatId)) throw new Error('채팅이 없습니다'); };
+    switch (payload.type) {
+      case 'studioInit': {
+        needChat();
+        const st = await settings(user);
+        const { chat, character } = await chatInfo(chatId, user);
+        const books = await chatBooks(chat, character, user);
+        let connections = [];
+        try { connections = ((await api.connections.list(user)) || []).map((c) => ({ id: c.id, name: c.name, model: c.model, isDefault: !!c.is_default })); } catch {}
+        let messageCount = 0;
+        try { messageCount = ((await api.chat.getMessages(chatId)) || []).length; } catch {}
+        const dmt = chat.metadata?.dramaturg;
+        return {
+          sessions: await listSessions(chatId, user),
+          books: books.map((b) => ({ id: b.id, name: b.name, from: b.from, entries: b.entries.map((e) => ({ id: e.id, title: e.comment || e.key[0] || '(제목 없음)', chars: e.content.length })) })),
+          allBooks: await allBooks(user),
+          connections, defaultConnection: st.connectionId,
+          cast: dmt?.cast?.map((x) => x.name) || dmt?.state?.met || [],
+          character: character ? { id: character.id, name: character.name } : null,
+          messageCount,
+          hasMemory: !!(api.memories?.cortex?.query || api.chats?.getMemories),
+        };
+      }
+      case 'studioNew': {
+        needChat();
+        const st = await settings(user);
+        const s = newSession(payload.tool || 'make');
+        s.connectionId = st.connectionId;
+        mergeEdits(s, payload.edits || {});
+        return { session: await saveSession(chatId, s, user), sessions: await listSessions(chatId, user) };
+      }
+      case 'studioGet': { needChat(); return { session: await loadSession(chatId, payload.id, user) }; }
+      case 'studioUpdate': {
+        needChat();
+        const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
+        return { session: await saveSession(chatId, s, user), sessions: await listSessions(chatId, user) };
+      }
+      case 'studioDelete': {
+        needChat();
+        if (!SID_RE.test(String(payload.id || ''))) throw new Error('세션이 없습니다.');
+        try { await api.userStorage.delete(sessPath(chatId, payload.id), user); } catch {}
+        const idx = (await listSessions(chatId, user)).filter((x) => x.id !== payload.id);
+        await put(indexPath(chatId), idx, user);
+        return { sessions: idx };
+      }
+      case 'studioMeasure': {
+        // 보낼 양만 잰다(모델 호출 없음)
+        needChat();
+        const s = mergeEdits(newSession(), payload.edits || {});
+        const g = await gather(chatId, s, user);
+        return { sections: g.sections.map((x) => ({ key: x.key, label: x.label, chars: x.chars })), total: g.total, max: STUDIO_MAX_MATERIAL, memoryError: g.memoryError };
+      }
+      case 'studioRun': {
+        needChat();
+        const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
+        const r = await runStep(chatId, s, payload.step, payload, user);
+        await saveSession(chatId, s, user);
+        return { ...r, sessions: await listSessions(chatId, user) };
+      }
+      case 'studioSave': {
+        needChat();
+        const s = mergeEdits(await loadSession(chatId, payload.id, user), payload.edits || {});
+        const saved = await saveResult(s, payload.dest || {}, user);
+        s.savedAs = saved; s.stage = 5;
+        await saveSession(chatId, s, user);
+        return { saved, session: s, sessions: await listSessions(chatId, user) };
+      }
+      case 'studioSettings': {
+        const st = await settings(user);
+        return { guides: st.guides, defaults: DEFAULT_STUDIO_GUIDES, connectionId: st.connectionId };
+      }
+      case 'studioSetGuide': {
+        const st = await settings(user);
+        const kind = payload.kind;
+        if (!(kind in DEFAULT_STUDIO_GUIDES)) throw new Error('알 수 없는 지침입니다.');
+        const text = String(payload.text || '').replace(/\r\n/g, '\n').trim();
+        st.guides[kind] = !text || text === DEFAULT_STUDIO_GUIDES[kind].trim() ? null : text.slice(0, 20000);
+        await put('studio/settings.json', st, user);
+        return { guides: st.guides };
+      }
+      case 'studioSetConnection': {
+        const st = await settings(user);
+        st.connectionId = String(payload.connectionId || '');
+        await put('studio/settings.json', st, user);
+        return { connectionId: st.connectionId };
+      }
+      default: return null;
+    }
+  }
+  return { run };
+}

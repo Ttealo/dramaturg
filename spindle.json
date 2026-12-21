@@ -1,16 +1,20 @@
 {
-  "version": "0.3.2",
+  "version": "0.4.0",
   "name": "드라마투르그",
   "identifier": "dramaturg",
   "author": "Ttealo",
-  "description": "응답 속 데이터 태그를 화면에서만 JSX 컴포넌트로 그리는 묶음(JSX + 지침), 채팅별 2d6 엔진 판정과 판정 칩, 응답 분량, 상태 읽기(시간·장소·만난 인물을 채팅 메타데이터로).",
+  "description": "채팅별 2d6 엔진 판정과 판정 칩, 응답 속 데이터 태그를 화면에서만 JSX로 그리는 묶음(JSX + 지침), 응답 분량, 상태 읽기, 그리고 대화·장기 기억·로어북을 재료로 인물·설정을 만드는 작업실.",
   "permissions": [
     "interceptor",
     "macro_interceptor",
     "presets",
     "chats",
     "chat_mutation",
-    "generation"
+    "generation",
+    "characters",
+    "world_books",
+    "memories",
+    "ui_panels"
   ],
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",

@@ -1,4 +1,5 @@
 import { parseTag, chipModel, propsFromCode, formatLine, usesBody, findTags, TAG_NAME_RE } from './core.js';
+import { setupStudio } from './studio-ui.js';
 
 // 드라마투르그 · 화면. 설정 탭(켜기·블록 제외·판정식)과 <check> 판정 칩.
 const CSS = `
@@ -130,6 +131,8 @@ export function setup(ctx) {
     pending.set(requestId, resolve);
     ctx.sendToBackend({ requestId, type, chatId, ...extra });
   });
+  const studio = setupStudio(ctx, { call, getChatId: () => chatId });
+  let studioBox = null;
   const offBackend = ctx.onBackendMessage((reply) => {
     const r = pending.get(reply?.requestId);
     if (!r) return;
@@ -179,6 +182,8 @@ export function setup(ctx) {
     renderSets();
     renderLibrary();
     renderFiles();
+    studioBox ??= studio.settingsSection();
+    root.append(fold('studio', '작업실 (인물·설정 만들기)', '지침 · 기본 연결', [studioBox]));
   }
 
   // 판정식 칸(판정 접는 칸 안에 들어감)
@@ -343,6 +348,7 @@ export function setup(ctx) {
         chip(linked ? '다른 확장과 연결됨' : '연결 안 됨', linked ? 'ok' : 'off'),
         chip(len ? `분량 ${len.min}~${len.max}자` : '분량 안 정함', len ? 'ok' : ''),
       ]),
+      el('div', { class: 'dmt-row' }, [btn('🎭 작업실 열기', () => studio.open()), el('span', { class: 'dmt-muted', text: '인물·설정을 대화·기억·로어북에서 만들기' })]),
       el('div', { class: 'dmt-muted', text: '여기 위쪽 칸들은 지금 열린 채팅에만 적용됩니다. 아래 「보관함」은 모든 채팅이 함께 쓰는 묶음·JSX를 보관만 하는 곳이라, 보관함에 있어도 이 채팅에 넣어야 쓰입니다.' }),
     ]);
     root.append(overview);
@@ -989,6 +995,7 @@ export function setup(ctx) {
     diceCache.clear();
     render();
     if (chatId) load();
+    studio.onChat();
   });
   const offGen = ctx.events.on?.('GENERATION_ENDED', () => { diceCache.clear(); setTimeout(scan, 300); });
   tab.onActivate?.(() => { if (chatId) load(); });
@@ -1005,5 +1012,6 @@ export function setup(ctx) {
     cmpPreviewOff?.();
     for (const p of fileCache.values()) p.then((f) => URL.revokeObjectURL(f.url)).catch(() => {});
     removeStyle?.();
+    studio.destroy();
   };
 }

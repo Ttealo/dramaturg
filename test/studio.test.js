@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { bodyOnly, pickMessages, materialSections, studioPrompt, parseStudioJson, normResult, mesExample, DEFAULT_STUDIO_GUIDES } from '../src/studio.js';
+import { createService } from '../src/service.js';
+
+test('본문만·범위 고르기', () => {
+  assert.equal(bodyOnly('안녕\n<Ledger a="1">x</Ledger>\n🕒 오후 3시 ｜ 📍 도서관\n끝'), '안녕\n\n끝');
+  const list = Array.from({ length: 30 }, (_, i) => ({ content: `m${i + 1}` }));
+  assert.equal(pickMessages(list, { mode: 'last', n: 5 })[0].n, 26);
+  assert.equal(pickMessages(list, { mode: 'all' }).length, 30);
+  assert.deepEqual(pickMessages(list, { mode: 'range', from: 3, to: 4 }).map((m) => m.n), [3, 4]);
+  assert.equal(pickMessages(list, { mode: 'last', n: 0 }).length, 0);
+});
+
+test('재료 글과 프롬프트', () => {
+  const sec = materialSections({
+    messages: [{ n: 1, is_user: false, name: '나레이터', content: '미나가 웃었다.\n<Ledger>x</Ledger>' }],
+    memory: { items: ['미나는 사서다'], entities: [{ name: '미나', description: '사서', topFacts: ['안경'] }] },
+    books: [{ id: 'b1', name: '도시', entries: [{ comment: '도서관', key: ['도서관'], content: '3층 열람실' }] }],
+    state: { time: '오후 3시', place: '도서관', met: ['미나'] },
+    extra: '조용한 성격',
+  });
+  assert.deepEqual(sec.map((s) => s.key), ['messages', 'memory', 'book:b1', 'state', 'extra']);
+  assert.ok(!sec[0].text.includes('Ledger'));
+  const msgs = studioPrompt({ kind: 'person', step: 'draft', target: '미나', sections: sec });
+  assert.equal(msgs[0].content, DEFAULT_STUDIO_GUIDES.person);
+  assert.ok(msgs[1].content.includes('<materials>') && msgs[1].content.includes('3층 열람실'));
+  // 고쳐 쓰기는 재료 원문 없이 초안·사실·답만
+  const rev = studioPrompt({ kind: 'person', step: 'revise', target: '미나', session: { draft: { name: '미나' }, facts: [{ text: '사서', kind: 'author' }], qa: [{ q: '말투?', a: '존댓말' }, { q: '나이?', a: '' }] } });
+  assert.ok(!rev[1].content.includes('<materials>'));
+  assert.ok(rev[1].content.includes('A: 존댓말') && !rev[1].content.includes('나이?'));
+  assert.ok(rev[1].content.includes('[author] 사서'));
+  // 방향 추천은 options 틀만
+  const sug = studioPrompt({ kind: 'person', step: 'suggest', session: { draft: {} }, question: '말투?' });
+  assert.ok(!sug[0].content.includes('"draft"') && sug[1].content.includes('"options"'));
+});
+
+test('응답 읽기', () => {
+  const o = parseStudioJson('여기 있어요\n```json\n{"draft":{"name":"미나","description":"d","personality":"p","examples":"e","scenario":"버림"},"facts":[{"text":"사서","kind":"known","source":"msg #1"},{"text":"x","kind":"이상"}],"questions":["a","b","c","d"],"enough":true}\n```');
+  const r = normResult('person', o);
+  assert.deepEqual(Object.keys(r.draft), ['name', 'description', 'personality', 'examples']);
+  assert.equal(r.facts[1].kind, 'invented');
+  assert.equal(r.questions.length, 3);
+  assert.equal(r.enough, true);
+  assert.deepEqual(normResult('setting', { draft: { name: '도서관', keys: '도서관, 열람실' } }).draft.keys, ['도서관', '열람실']);
+  assert.throws(() => parseStudioJson('없음'));
+  assert.equal(mesExample('{{char}}: "응"'), '<START>\n{{char}}: "응"');
+});
+
+function fakeApi() {
+  const files = new Map();
+  const calls = [];
+  const created = { chars: [], entries: [], books: [] };
+  const replies = [];
+  return {
+    files, calls, created, replies,
+    userStorage: {
+      getJson: async (p, o) => (files.has(p) ? JSON.parse(files.get(p)) : o.fallback),
+      setJson: async (p, v) => { files.set(p, JSON.stringify(v)); },
+      delete: async (p) => files.delete(p),
+      exists: async (p) => files.has(p),
+    },
+    chats: { get: async () => ({ id: 'c1', character_id: 'ch1', metadata: { chat_world_book_ids: ['wb2'], dramaturg: { cast: [{ name: '미나' }], state: { time: '오후 3시', place: '도서관', met: ['미나'] } } } }) },
+    characters: {
+      get: async () => ({ id: 'ch1', name: '나레이터', description: '세계', personality: '', extensions: { world_book_ids: ['wb1'] } }),
+      create: async (x) => { created.chars.push(x); return { id: 'new1', ...x }; },
+    },
+    world_books: {
+      getGlobal: async () => [],
+      get: async (id) => ({ id, name: id === 'wb1' ? '도시' : '채팅책' }),
+      list: async () => ({ data: [{ id: 'wb1', name: '도시' }, { id: 'wb2', name: '채팅책' }] }),
+      create: async (x) => { created.books.push(x); return { id: 'wb9', ...x }; },
+      entries: {
+        list: async (id) => ({ data: id === 'wb1' ? [{ id: 'e1', comment: '도서관', key: ['도서관'], content: '3층 열람실' }, { id: 'e2', comment: '시장', key: ['시장'], content: '북문' }] : [] }),
+        create: async (bid, x) => { created.entries.push({ bid, ...x }); return { id: 'ne1' }; },
+      },
+    },
+    memories: { cortex: { query: async (q) => { calls.push(['memory', q.queryText]); return { memories: [{ content: '미나는 안경을 쓴다' }], entityContext: [{ name: '미나', description: '사서', topFacts: [] }] }; } } },
+    connections: { list: async () => [{ id: 'cn1', name: '기본', model: 'm', is_default: true }] },
+    chat: { getMessages: async () => [{ is_user: true, content: '안녕' }, { is_user: false, name: '나레이터', content: '미나가 책을 건넸다.' }] },
+    generate: { quiet: async (req) => { calls.push(['gen', req]); return { content: replies.shift() || '{}' }; } },
+    presets: { getActive: async () => null },
+    log: { warn() {}, info() {} },
+  };
+}
+
+test('작업실 흐름: 세션 → 재기 → 초안 → 고쳐 쓰기 → 저장', async () => {
+  const api = fakeApi();
+  const s = createService(api);
+  const init = await s.run({ type: 'studioInit', chatId: 'c1' }, 'me');
+  assert.deepEqual(init.books.map((b) => [b.id, b.from]), [['wb1', '캐릭터 카드'], ['wb2', '채팅']]);
+  assert.deepEqual(init.cast, ['미나']);
+  assert.equal(init.connections[0].id, 'cn1');
+  assert.equal(init.messageCount, 2);
+
+  const edits = { target: '미나', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: true, topK: 5 }, books: { wb1: { on: true, entries: ['e1'] } }, state: true }, extra: '조용함', connectionId: 'cn1' };
+  const m = await s.run({ type: 'studioMeasure', chatId: 'c1', edits }, 'me');
+  assert.deepEqual(m.sections.map((x) => x.key), ['messages', 'memory', 'book:wb1', 'state', 'extra']);
+  assert.ok(m.total > 0);
+  assert.equal(api.calls.filter((c) => c[0] === 'gen').length, 0, '재기는 모델을 부르지 않는다');
+
+  const { session } = await s.run({ type: 'studioNew', chatId: 'c1', edits }, 'me');
+  api.replies.push(JSON.stringify({ draft: { name: '미나', description: '사서', personality: '조용', examples: '{{char}}: "쉿."' }, facts: [{ text: '사서', kind: 'known', source: 'memory' }], questions: ['말투는?', '나이는?'], enough: false }));
+  const d = await s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'draft' }, 'me');
+  const gen = api.calls.find((c) => c[0] === 'gen')[1];
+  assert.equal(gen.connection_id, 'cn1');
+  assert.ok(gen.messages[1].content.includes('3층 열람실') && !gen.messages[1].content.includes('북문'), '고른 항목만');
+  assert.equal(d.session.stage, 3);
+  assert.equal(d.session.qa.length, 2);
+  assert.ok(d.sentChars > 0);
+
+  // 답하고 고쳐 쓰기
+  api.replies.push(JSON.stringify({ draft: { name: '미나', description: '사서, 25세', personality: '조용', examples: '{{char}}: "쉿."' }, facts: [{ text: '도서관 사서', kind: 'known' }], questions: ['나이는?', '가족은?'], enough: true }));
+  const qa = [{ q: '말투는?', a: '존댓말' }, { q: '나이는?', a: '', skipped: true }];
+  const r = await s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'revise', edits: { qa, facts: [{ text: '사서', kind: 'author' }] } }, 'me');
+  assert.equal(r.session.draft.description, '사서, 25세');
+  assert.deepEqual(r.session.facts.map((f) => f.kind), ['author', 'known'], '작가가 정한 사실은 모델이 빠뜨려도 남김');
+  assert.deepEqual(r.session.qa.map((x) => x.q), ['말투는?', '나이는?', '가족은?'], '이미 물은 질문은 다시 안 넣음');
+  assert.equal(r.session.versions.length, 1);
+
+  // 카드로 저장
+  const sv = await s.run({ type: 'studioSave', chatId: 'c1', id: session.id, dest: { to: 'card' } }, 'me');
+  assert.equal(sv.saved.type, 'card');
+  assert.equal(api.created.chars[0].mes_example, '<START>\n{{char}}: "쉿."');
+  assert.ok(!('scenario' in api.created.chars[0]) && !('first_mes' in api.created.chars[0]));
+  // 새 로어북에 설정 항목으로
+  const { session: s2 } = await s.run({ type: 'studioNew', chatId: 'c1', edits: { kind: 'setting', target: '열람실', draft: { name: '열람실', keys: ['열람실'], content: '조용한 곳' } } }, 'me');
+  const sv2 = await s.run({ type: 'studioSave', chatId: 'c1', id: s2.id, dest: { to: 'book', newBook: '새 책' } }, 'me');
+  assert.equal(sv2.saved.bookId, 'wb9');
+  assert.deepEqual(api.created.entries[0].key, ['열람실']);
+  const list = await s.run({ type: 'studioInit', chatId: 'c1' }, 'me');
+  assert.equal(list.sessions.length, 2);
+  await s.run({ type: 'studioDelete', chatId: 'c1', id: s2.id }, 'me');
+  assert.equal((await s.run({ type: 'studioInit', chatId: 'c1' }, 'me')).sessions.length, 1);
+});
+
+test('작업실 지침·연결 설정', async () => {
+  const s = createService(fakeApi());
+  await s.run({ type: 'studioSetGuide', kind: 'person', text: DEFAULT_STUDIO_GUIDES.person }, 'me');
+  assert.equal((await s.run({ type: 'studioSettings' }, 'me')).guides.person, null, '기본과 같으면 기본 사용');
+  await s.run({ type: 'studioSetGuide', kind: 'person', text: 'my guide' }, 'me');
+  assert.equal((await s.run({ type: 'studioSettings' }, 'me')).guides.person, 'my guide');
+  await s.run({ type: 'studioSetConnection', connectionId: 'cn1' }, 'me');
+  const { session } = await s.run({ type: 'studioNew', chatId: 'c1' }, 'me');
+  assert.equal(session.connectionId, 'cn1', '새 세션은 기본 연결을 따름');
+  await assert.rejects(s.run({ type: 'studioRun', chatId: 'c1', id: session.id, step: 'revise' }, 'me'), /초안/);
+});

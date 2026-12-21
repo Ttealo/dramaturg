@@ -1,4 +1,5 @@
 import { DEFAULT_JUDGMENT, diceLine, roll2d6, hashText, stripBlocks, injectJudgment, lastUserTurn, TAG_NAME_RE, propsFromCode, formatLine, usesBody, componentPrompt, trimLedgers, proseLength, normLength, lengthPrompt, lastAssistantText, normRead, foldState, stateMeta } from './core.js';
+import { createStudio } from './studio-service.js';
 
 // 드라마투르그 · 백엔드 서비스. 저장은 확장 사용자별 저장소(userStorage)만 쓴다.
 //   settings.json      { judgment: string|null, exclude: { [presetId]: string[] }, files: FileMeta[], ledgerKeep: number, sets: id[], jsx: id[] }
@@ -23,6 +24,7 @@ const MAX_EXAMPLES = 50000; // 예시 호출(화면 미리 보기용, 프롬프�
 const RESERVED_TAG = /^(check|dice)$/i;
 
 export function createService(api) {
+  const studio = createStudio(api);
   const readJson = async (path, user, fallback) => {
     try {
       if (!(await api.userStorage.exists(path, user))) return fallback;
@@ -466,8 +468,10 @@ export function createService(api) {
         await writeDice(chatId, map, user);
         return { userMessageId: userId, rolls: rec.rolls };
       }
-      default:
+      default: {
+        if (String(payload.type || '').startsWith('studio')) { const r = await studio.run(payload, user); if (r) return r; }
         throw new Error(`모르는 요청: ${payload.type}`);
+      }
     }
   }
 

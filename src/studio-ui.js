@@ -1,0 +1,482 @@
+// 드라마투르그 작업실 · 화면. 오른쪽 도킹 패널 + 입력창 「부가 기능」 버튼 + 설정 탭의 작업실 칸.
+const STUDIO_CSS = `
+.dst{display:flex;flex-direction:column;height:100%;min-height:0;font-size:13px;color:var(--lumiverse-text);background:var(--lumiverse-fill-subtle)}
+.dst *{box-sizing:border-box}
+.dst-head{display:flex;gap:6px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--lumiverse-border);flex-wrap:wrap}
+.dst-head .dst-sp{flex:1}
+.dst-tabs{display:flex;gap:4px;padding:6px 10px 0}
+.dst-tab{padding:6px 10px;border-radius:8px 8px 0 0;border:1px solid transparent;color:var(--lumiverse-text-muted);background:none;font:inherit;cursor:pointer}
+.dst-tab.on{background:var(--lumiverse-fill);border-color:var(--lumiverse-border);border-bottom-color:var(--lumiverse-fill);color:var(--lumiverse-text);font-weight:600}
+.dst-tab:disabled{opacity:.55;cursor:default}
+.dst-body{flex:1;min-height:0;overflow:auto;background:var(--lumiverse-fill);border-top:1px solid var(--lumiverse-border);margin-top:-1px;padding:10px;display:flex;flex-direction:column;gap:9px}
+.dst-foot{display:flex;gap:8px;align-items:center;padding:8px 10px;border-top:1px solid var(--lumiverse-border)}
+.dst-foot .dst-mu{flex:1}
+.dst-mu{color:var(--lumiverse-text-muted);font-size:12px;line-height:1.5}
+.dst-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.dst-card{border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,8px);padding:9px;background:var(--lumiverse-fill-subtle);display:flex;flex-direction:column;gap:6px}
+.dst-card>h4{margin:0;font-size:13px;display:flex;gap:6px;align-items:center}
+.dst-card>h4 .dst-r{margin-left:auto;font-weight:400;font-size:12px;color:var(--lumiverse-text-muted)}
+.dst-btn{padding:6px 10px;border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);background:var(--lumiverse-fill);color:var(--lumiverse-text);cursor:pointer;font:inherit;white-space:nowrap}
+.dst-btn.pr{background:var(--lumiverse-primary,#6b5cff);border-color:transparent;color:#fff}
+.dst-btn.sm{padding:3px 8px;font-size:12px}
+.dst-btn:disabled{opacity:.5;cursor:default}
+.dst input[type=text],.dst input[type=number],.dst select,.dst textarea{background:var(--lumiverse-fill);color:var(--lumiverse-text);border:1px solid var(--lumiverse-border);border-radius:var(--lumiverse-radius,6px);padding:5px 8px;font:inherit;min-width:0}
+.dst textarea{width:100%;resize:vertical;min-height:64px;line-height:1.5}
+.dst input[type=checkbox],.dst input[type=radio]{margin:0 4px 0 0;accent-color:var(--lumiverse-primary,#6b5cff)}
+.dst label{display:inline-flex;align-items:center}
+.dst-steps{display:flex;gap:3px;align-items:center;flex-wrap:wrap;font-size:12px}
+.dst-st{padding:2px 8px;border-radius:99px;border:1px solid var(--lumiverse-border);color:var(--lumiverse-text-muted);background:none;font:inherit;cursor:pointer}
+.dst-st.on{background:var(--lumiverse-primary,#6b5cff);border-color:transparent;color:#fff}
+.dst-st.done{color:#2f9e6b;border-color:#2f9e6b88}
+.dst-st:disabled{opacity:.45;cursor:default}
+.dst-arr{color:var(--lumiverse-border)}
+.dst-chip{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid currentColor;white-space:nowrap}
+.dst-known{color:#2f9e6b}.dst-inv{color:#c98a1b}.dst-auth{color:var(--lumiverse-primary,#8b7cff)}
+.dst-fact{display:flex;gap:6px;align-items:flex-start;padding:4px 2px}
+.dst-fact .dst-t{flex:1;min-width:0;line-height:1.5}
+.dst-src{font-size:11px;color:var(--lumiverse-text-muted)}
+.dst-q{border-left:3px solid var(--lumiverse-primary,#6b5cff);padding:6px 10px;border-radius:0 6px 6px 0;background:color-mix(in srgb,var(--lumiverse-primary,#6b5cff) 12%,transparent)}
+.dst-opt{text-align:left;white-space:normal;line-height:1.45}
+.dst-msg{padding:7px 10px;border-radius:6px;font-size:12px;line-height:1.5;border:1px solid var(--lumiverse-border)}
+.dst-msg.err{color:var(--lumiverse-danger,#e5484d);border-color:currentColor}
+.dst-msg.ok{color:#2f9e6b;border-color:currentColor}
+.dst-ok{color:#2f9e6b;font-size:12px}
+.dst-entries{max-height:220px;overflow:auto;padding:4px 0 4px 20px;display:flex;flex-direction:column;gap:2px}
+.dst-big{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:28px 10px;text-align:center}
+`;
+
+function stEl(tag, props = {}, children = []) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === 'class') n.className = v;
+    else if (k === 'text') n.textContent = v;
+    else if (k === 'style') n.setAttribute('style', v);
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (k in n && k !== 'list') n[k] = v;
+    else n.setAttribute(k, v);
+  }
+  for (const c of [].concat(children)) if (c !== null && c !== undefined && c !== false) n.append(c);
+  return n;
+}
+const stBtn = (text, onclick, o = {}) => stEl('button', { type: 'button', class: `dst-btn${o.pr ? ' pr' : ''}${o.sm ? ' sm' : ''}`, text, disabled: !!o.disabled, title: o.title, onclick });
+const stAdd = (p, ...k) => p.append(...k.filter((x) => x !== null && x !== undefined && x !== false));
+const stNum = (n) => Number(n || 0).toLocaleString('ko-KR');
+const STEPS = ['① 재료', '② 초안', '③ 확인', '④ 질문', '⑤ 완성'];
+
+export function setupStudio(ctx, { call, getChatId }) {
+  const removeStyle = typeof ctx.dom?.addStyle === 'function' ? ctx.dom.addStyle(STUDIO_CSS) : null;
+  let panel = null, panelError = '';
+  try {
+    panel = ctx.ui.requestDockPanel({ edge: 'right', title: '드라마투르그 작업실', size: 440, minSize: 340, maxSize: 780, resizable: true, startCollapsed: true });
+  } catch (e) { panelError = e?.message || String(e); }
+  const root = stEl('div', { class: 'dst' });
+  if (!removeStyle) root.append(stEl('style', { text: STUDIO_CSS }));
+  panel?.root.append(root);
+
+  let info = null;        // studioInit 결과
+  let sess = null;        // 지금 세션
+  let view = 1;           // 보고 있는 단계
+  let busy = '';          // 모델 기다리는 중이면 안내 글
+  let msg = null;         // { text, err }
+  let measure = null;     // 보낼 양
+  let opts = {};          // 질문별 추천 { [i]: { kind, list } }
+  let openBooks = new Set();
+  let editFact = -1;
+  let dest = { to: 'card', bookId: '', newBook: '' };
+  let loadedFor = '';
+
+  const say = (text, err = false) => { msg = text ? { text, err } : null; };
+  const chatId = () => getChatId();
+
+  async function load(force = false) {
+    const cid = chatId();
+    if (!cid) { info = null; sess = null; render(); return; }
+    if (!force && loadedFor === cid && info) { render(); return; }
+    loadedFor = cid;
+    const r = await call('studioInit');
+    if (!r.ok) { say(r.error, true); info = null; render(); return; }
+    info = r;
+    sess = null; view = 1; opts = {}; measure = null;
+    if (r.sessions?.[0] && !r.sessions[0].savedAs) await openSession(r.sessions[0].id, false);
+    render();
+    if (!sess) remeasure();
+  }
+  async function openSession(id, draw = true) {
+    const r = await call('studioGet', { id });
+    if (!r.ok) { say(r.error, true); if (draw) render(); return; }
+    sess = r.session; opts = {}; editFact = -1;
+    view = sess.draft ? Math.max(3, Math.min(5, sess.stage || 3)) : 1;
+    if (sess.savedAs) view = 5;
+    if (draw) { render(); if (view === 1) remeasure(); }
+  }
+  // 아직 세션이 없을 때 쓰는 빈 틀
+  const blank = () => ({ kind: 'person', target: '', extra: '', connectionId: info?.defaultConnection || '', materials: { recent: { mode: 'last', n: 20 }, bodyOnly: true, memory: { on: !!info?.hasMemory, topK: 8, query: '' }, books: {}, state: true, card: false }, facts: [], qa: [], versions: [] });
+  const cur = () => sess || (sess = { ...blank(), unsaved: true });
+  const editsOf = (s) => ({ kind: s.kind, target: s.target, extra: s.extra, connectionId: s.connectionId, materials: s.materials, draft: s.draft, facts: s.facts, qa: s.qa, stage: s.stage });
+
+  // 세션 저장(입력 멈춘 뒤 0.6초)
+  let saveTimer = null;
+  const persist = (now = false) => {
+    clearTimeout(saveTimer);
+    const go = async () => {
+      const s = sess;
+      if (!s) return;
+      if (s.unsaved) {
+        const r = await call('studioNew', { edits: editsOf(s) });
+        if (r.ok) { Object.assign(s, r.session, { unsaved: false }); info.sessions = r.sessions; }
+      } else {
+        const r = await call('studioUpdate', { id: s.id, edits: editsOf(s) });
+        if (r.ok) info.sessions = r.sessions;
+      }
+    };
+    if (now) return go();
+    saveTimer = setTimeout(go, 600);
+    return null;
+  };
+  let measureTimer = null, measureSeq = 0;
+  const remeasure = () => {
+    clearTimeout(measureTimer);
+    measureTimer = setTimeout(async () => {
+      const seq = ++measureSeq;
+      const s = cur();
+      const r = await call('studioMeasure', { edits: { target: s.target, extra: s.extra, materials: s.materials } });
+      if (seq !== measureSeq) return;
+      measure = r.ok ? r : { error: r.error };
+      if (view === 1) render();
+    }, 400);
+  };
+
+  async function runStep(step, extra = {}) {
+    const s = cur();
+    if (step === 'draft' && !String(s.target || '').trim()) { say('만들 대상의 이름을 적어 주세요.', true); render(); return null; }
+    await persist(true);
+    busy = step === 'draft' ? '초안을 쓰는 중… (모델 1회)' : step === 'revise' ? '답을 반영해 초안을 고치는 중… (모델 1회)' : '방향을 찾는 중… (모델 1회)';
+    if (step === 'draft') view = 2;
+    say(''); render();
+    const r = await call('studioRun', { id: s.id, step, edits: editsOf(s), ...extra });
+    busy = '';
+    if (!r.ok) { say(`모델 호출이 실패했습니다: ${r.error}`, true); if (step === 'draft') view = 1; render(); return null; }
+    info.sessions = r.sessions;
+    if (step === 'draft' || step === 'revise') {
+      sess = r.session; opts = {}; editFact = -1;
+      if (step === 'draft') view = 3;
+      say(`${step === 'draft' ? '초안을 만들었습니다' : '초안을 고쳤습니다'} · 보낸 양 ${stNum(r.sentChars)}자`);
+    }
+    render();
+    return r;
+  }
+
+  // 그리기 ---------------------------------------------------------------------
+  function render() {
+    root.replaceChildren();
+    const cid = chatId();
+    // 머리: 제목·연결
+    const head = stEl('div', { class: 'dst-head' }, [stEl('b', { text: '🎭 작업실' }), stEl('span', { class: 'dst-sp' })]);
+    if (info) {
+      const s = sess || blank();
+      const def = info.connections.find((c) => c.isDefault);
+      const sel = stEl('select', { title: '이 작업에 쓸 모델 연결', onchange: (e) => { cur().connectionId = e.target.value; persist(); render(); } },
+        [stEl('option', { value: '', text: `기본 연결${def ? ` (${def.name})` : ''}` }), ...info.connections.map((c) => stEl('option', { value: c.id, text: `${c.name}${c.model ? ` · ${c.model}` : ''}` }))]);
+      sel.value = s.connectionId || '';
+      stAdd(head, stEl('span', { class: 'dst-mu', text: '연결' }), sel);
+    }
+    root.append(head);
+    root.append(stEl('div', { class: 'dst-tabs' }, [
+      stEl('button', { class: 'dst-tab on', type: 'button', text: '✦ 새 인물·설정' }),
+      stEl('button', { class: 'dst-tab', type: 'button', text: '◎ 전개 점검', disabled: true, title: '다음 판(0.4.1)에서' }),
+      stEl('button', { class: 'dst-tab', type: 'button', text: '✎ 지침 손보기', disabled: true, title: '다음 판(0.4.2)에서' }),
+    ]));
+    const body = stEl('div', { class: 'dst-body' });
+    root.append(body);
+    if (!cid) { stAdd(body, stEl('div', { class: 'dst-big dst-mu', text: '채팅을 열면 작업실을 쓸 수 있습니다.' })); return; }
+    if (!info) { stAdd(body, stEl('div', { class: 'dst-big dst-mu', text: msg?.err ? msg.text : '불러오는 중…' })); return; }
+
+    // 세션 줄
+    const sessSel = stEl('select', { onchange: async (e) => { if (e.target.value === '') { newWork(); return; } await openSession(e.target.value); } },
+      [stEl('option', { value: '', text: '＋ 새로 시작' }), ...(info.sessions || []).map((x) => stEl('option', { value: x.id, text: `${x.target || '(이름 없음)'} · ${x.kind === 'setting' ? '설정' : '인물'} · ${x.savedAs ? '저장됨' : x.stage >= 3 ? `질문 ${x.asked}개 답함` : '재료'} · ${ago(x.updatedAt)}` }))]);
+    sessSel.value = sess && !sess.unsaved ? sess.id : '';
+    stAdd(body, stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '작업' }), sessSel,
+      sess && !sess.unsaved ? stBtn('지우기', async () => {
+        if (!(await confirm('작업 지우기', `「${sess.target || '이름 없음'}」 작업 기록을 지웁니다. 저장한 카드·로어북은 그대로입니다.`))) return;
+        const r = await call('studioDelete', { id: sess.id });
+        if (r.ok) { info.sessions = r.sessions; newWork(); }
+      }, { sm: true }) : null]));
+
+    // 진행 막대
+    const s = cur();
+    const reach = s.draft ? 5 : 1;
+    stAdd(body, stEl('div', { class: 'dst-steps' }, STEPS.flatMap((t, i) => {
+      const n = i + 1;
+      const b = stEl('button', { type: 'button', class: `dst-st${n === view ? ' on' : n < view ? ' done' : ''}`, text: t, disabled: !!busy || n === 2 || n > reach, onclick: () => { view = n; render(); if (n === 1) remeasure(); } });
+      return i ? [stEl('span', { class: 'dst-arr', text: '›' }), b] : [b];
+    })));
+    if (msg) stAdd(body, stEl('div', { class: `dst-msg ${msg.err ? 'err' : 'ok'}`, text: msg.text }));
+
+    const foot = stEl('div', { class: 'dst-foot' });
+    if (busy) { stAdd(body, stEl('div', { class: 'dst-big' }, [stEl('div', { text: '⏳' }), stEl('div', { text: busy }), stEl('div', { class: 'dst-mu', text: '응답이 오면 다음 단계로 넘어갑니다. 패널을 닫아도 계속됩니다.' })])); stAdd(foot, stEl('span', { class: 'dst-mu', text: '모델 응답 기다리는 중…' })); root.append(foot); return; }
+    if (view === 1) viewMaterials(body, foot, s);
+    else if (view === 3) viewFacts(body, foot, s);
+    else if (view === 4) viewQuestions(body, foot, s);
+    else if (view === 5) viewFinal(body, foot, s);
+    root.append(foot);
+  }
+
+  function newWork() { sess = null; view = 1; opts = {}; editFact = -1; say(''); dest = { to: 'card', bookId: '', newBook: '' }; render(); remeasure(); }
+  const ago = (t) => { const m = Math.round((Date.now() - (t || 0)) / 60000); return m < 1 ? '방금' : m < 60 ? `${m}분 전` : m < 1440 ? `${Math.round(m / 60)}시간 전` : `${Math.round(m / 1440)}일 전`; };
+  const confirm = async (title, message, confirmLabel) => (typeof ctx.ui?.showConfirm === 'function'
+    ? (await ctx.ui.showConfirm({ title, message, confirmLabel }).catch(() => null))?.confirmed === true : true);
+  const card = (title, right, children) => stEl('div', { class: 'dst-card' }, [stEl('h4', {}, [].concat(title, right ? stEl('span', { class: 'dst-r', text: right }) : null)), ...[].concat(children)]);
+  const secChars = (key) => { const x = measure?.sections?.find((y) => y.key === key || (key === 'book' && y.key.startsWith('book:'))); return x ? `≈ ${stNum(x.chars)}자` : ''; };
+  const change = (fn, re = true) => (e) => { fn(e); persist(); if (re) remeasure(); };
+
+  // ① 재료 --------------------------------------------------------------------
+  function viewMaterials(body, foot, s) {
+    const m = s.materials;
+    const kind = (k, t) => stEl('label', {}, [stEl('input', { type: 'radio', name: 'dst-kind', checked: s.kind === k, onchange: change(() => { s.kind = k; render(); }, false) }), t]);
+    const target = stEl('input', { type: 'text', value: s.target || '', placeholder: s.kind === 'setting' ? '장소·세력·물건 이름' : '인물 이름', list: 'dst-cast', style: 'flex:1', oninput: change((e) => { s.target = e.target.value; }) });
+    stAdd(body, card('무엇을 만들까요', '', [
+      stEl('div', { class: 'dst-row' }, [kind('person', '인물 (캐릭터 카드)'), kind('setting', '설정 (로어북 항목)')]),
+      stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '대상' }), target,
+        stEl('datalist', { id: 'dst-cast' }, (info.cast || []).map((n) => stEl('option', { value: n })))]),
+      info.cast?.length ? stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '만난 인물' }), ...info.cast.map((n) => stBtn(n, () => { s.target = n; persist(); remeasure(); render(); }, { sm: true }))]) : null,
+    ]));
+
+    // 최근 대화
+    const r = m.recent || (m.recent = { mode: 'last', n: 20 });
+    const mode = stEl('select', { onchange: change((e) => { r.mode = e.target.value; render(); }) }, [['last', '최근 몇 개'], ['all', '처음부터 전부'], ['range', '번호로 고르기'], ['none', '안 씀']].map(([v, t]) => stEl('option', { value: v, text: t })));
+    mode.value = r.mode;
+    const num = (key, def, w = 70) => stEl('input', { type: 'number', min: 1, value: String(r[key] ?? def), style: `width:${w}px`, oninput: change((e) => { r[key] = Number(e.target.value); }) });
+    stAdd(body, card('📜 최근 대화', secChars('messages'), [
+      stEl('div', { class: 'dst-row' }, [mode, r.mode === 'last' ? num('n', 20) : null, r.mode === 'last' ? stEl('span', { class: 'dst-mu', text: '개' }) : null,
+        r.mode === 'range' ? num('from', 1) : null, r.mode === 'range' ? stEl('span', { class: 'dst-mu', text: '~' }) : null, r.mode === 'range' ? num('to', info.messageCount || 1) : null,
+        stEl('span', { class: 'dst-mu', text: `(전체 ${stNum(info.messageCount)}개)` })]),
+      r.mode !== 'none' ? stEl('label', {}, [stEl('input', { type: 'checkbox', checked: m.bodyOnly !== false, onchange: change((e) => { m.bodyOnly = e.target.checked; }) }), '기록장 태그·HUD 줄 빼고 본문만']) : null,
+    ]));
+
+    // 장기 기억
+    const mem = m.memory || (m.memory = { on: false, topK: 8, query: '' });
+    stAdd(body, card([stEl('input', { type: 'checkbox', checked: !!mem.on, disabled: !info.hasMemory, onchange: change((e) => { mem.on = e.target.checked; render(); }) }), '🧠 장기 기억'], secChars('memory'), [
+      !info.hasMemory ? stEl('div', { class: 'dst-mu', text: '이 앱에서는 장기 기억을 읽을 수 없습니다.' }) : stEl('div', { class: 'dst-row' }, [
+        stEl('span', { class: 'dst-mu', text: '찾을 말' }), stEl('input', { type: 'text', value: mem.query || '', placeholder: s.target || '비우면 대상 이름', style: 'width:130px', disabled: !mem.on, oninput: change((e) => { mem.query = e.target.value; }) }),
+        stEl('span', { class: 'dst-mu', text: '개수' }), stEl('input', { type: 'number', min: 1, max: 30, value: String(mem.topK ?? 8), style: 'width:60px', disabled: !mem.on, oninput: change((e) => { mem.topK = Number(e.target.value); }) })]),
+      measure?.memoryError ? stEl('div', { class: 'dst-mu', text: `장기 기억을 읽지 못했습니다: ${measure.memoryError}` }) : null,
+    ]));
+
+    // 로어북
+    const books = m.books || (m.books = {});
+    const bookRows = info.books.length ? info.books.flatMap((b) => {
+      const sel = books[b.id] || { on: false, entries: null };
+      const picked = Array.isArray(sel.entries) ? new Set(sel.entries) : null;
+      const count = picked ? picked.size : b.entries.length;
+      const open = openBooks.has(b.id);
+      const row = stEl('div', { class: 'dst-row' }, [
+        stEl('label', {}, [stEl('input', { type: 'checkbox', checked: !!sel.on, onchange: change((e) => { books[b.id] = { ...sel, on: e.target.checked }; render(); }) }), `${b.name}`]),
+        stEl('span', { class: 'dst-mu', text: `${b.from} · ${sel.on ? `${count}/${b.entries.length}항목` : `${b.entries.length}항목`}` }),
+        sel.on && b.entries.length ? stBtn(open ? '항목 접기' : '항목 고르기', () => { if (open) openBooks.delete(b.id); else openBooks.add(b.id); render(); }, { sm: true }) : null,
+      ]);
+      if (!open || !sel.on) return [row];
+      const set = (ids) => { books[b.id] = { on: true, entries: ids.length === b.entries.length ? null : ids }; persist(); remeasure(); render(); };
+      const list = stEl('div', { class: 'dst-entries' }, [
+        stEl('div', { class: 'dst-row' }, [stBtn('모두', () => set(b.entries.map((e) => e.id)), { sm: true }), stBtn('모두 빼기', () => set([]), { sm: true })]),
+        ...b.entries.map((e) => stEl('label', {}, [stEl('input', { type: 'checkbox', checked: !picked || picked.has(e.id), onchange: (ev) => {
+          const ids = new Set(picked || b.entries.map((x) => x.id));
+          if (ev.target.checked) ids.add(e.id); else ids.delete(e.id);
+          set(b.entries.map((x) => x.id).filter((id) => ids.has(id)));
+        } }), stEl('span', { text: `${e.title} ` }), stEl('span', { class: 'dst-mu', text: `${stNum(e.chars)}자` })])),
+      ]);
+      return [row, list];
+    }) : [stEl('div', { class: 'dst-mu', text: '이 채팅에 걸린 로어북이 없습니다(캐릭터 카드·채팅·전체 적용 로어북을 찾습니다).' })];
+    stAdd(body, card('📚 로어북', secChars('book'), bookRows));
+
+    stAdd(body, card('✍ 내가 더 주는 설정', '', [stEl('textarea', { value: s.extra || '', placeholder: '원하는 방향, 꼭 넣을 것, 빼야 할 것… (이 글은 끝까지 지켜집니다)', oninput: change((e) => { s.extra = e.target.value; }) })]));
+    stAdd(body, card('그 밖의 재료', '', [
+      stEl('label', {}, [stEl('input', { type: 'checkbox', checked: !!m.state, onchange: change((e) => { m.state = e.target.checked; }) }), '🕒 지금 상태(시간·장소·만난 인물)']),
+      info.character ? stEl('label', {}, [stEl('input', { type: 'checkbox', checked: !!m.card, onchange: change((e) => { m.card = e.target.checked; }) }), `🪪 이 채팅의 캐릭터 카드 「${info.character.name}」`]) : null,
+    ]));
+
+    const total = measure?.total;
+    const over = total > (measure?.max || Infinity);
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: measure?.error ? `잴 수 없음: ${measure.error}` : total == null ? '보낼 양을 재는 중…' : over ? `너무 깁니다: ${stNum(total)}자 (최대 ${stNum(measure.max)}자)` : `보낼 양 ≈ ${stNum(total)}자 + 지침 · 모델 1회` }),
+      s.draft ? stBtn('초안 보기', () => { view = 3; render(); }) : null,
+      stBtn(s.draft ? '재료로 다시 쓰기' : '초안 만들기', async () => {
+        if (s.draft && !(await confirm('초안 다시 쓰기', '지금 초안은 이전 판으로 남기고, 이 재료로 처음부터 다시 씁니다. 답한 질문은 그대로 둡니다.', '다시 쓰기'))) return;
+        runStep('draft');
+      }, { pr: true, disabled: over || !String(s.target || '').trim() }));
+  }
+
+  // ③ 확인 --------------------------------------------------------------------
+  function viewFacts(body, foot, s) {
+    if (s.materialNote) stAdd(body, stEl('div', { class: 'dst-mu', text: `쓴 재료: ${s.materialNote}` }));
+    const facts = s.facts || [];
+    const row = (f, i) => {
+      const chip = f.kind === 'known' ? ['확인', 'dst-known'] : f.kind === 'author' ? ['내가 정함', 'dst-auth'] : ['지어냄', 'dst-inv'];
+      if (editFact === i) {
+        const ta = stEl('textarea', { value: f.text, style: 'min-height:48px' });
+        return stEl('div', { class: 'dst-fact' }, [stEl('span', { class: `dst-chip ${chip[1]}`, text: chip[0] }), stEl('div', { class: 'dst-t' }, [ta,
+          stEl('div', { class: 'dst-row' }, [stBtn('확인', () => { f.text = ta.value.trim(); if (!f.text) facts.splice(i, 1); editFact = -1; persist(); render(); }, { sm: true, pr: true }), stBtn('취소', () => { if (!f.text) facts.splice(i, 1); editFact = -1; render(); }, { sm: true })])])]);
+      }
+      return stEl('div', { class: 'dst-fact' }, [stEl('span', { class: `dst-chip ${chip[1]}`, text: chip[0] }),
+        stEl('div', { class: 'dst-t' }, [stEl('div', { text: f.text }), f.source ? stEl('div', { class: 'dst-src', text: `근거: ${f.source}` }) : null]),
+        f.kind === 'invented' ? stBtn('내가 정할게', () => { f.kind = 'author'; f.source = 'author'; editFact = i; render(); }, { sm: true, title: '이 내용을 직접 정합니다. 다음 초안부터 그대로 지킵니다.' }) : null,
+        stBtn('✎', () => { editFact = i; render(); }, { sm: true, title: '고치기' }),
+        stBtn('✕', () => { facts.splice(i, 1); persist(); render(); }, { sm: true, title: '지우기' })]);
+    };
+    const known = facts.map((f, i) => [f, i]).filter(([f]) => f.kind !== 'invented');
+    const inv = facts.map((f, i) => [f, i]).filter(([f]) => f.kind === 'invented');
+    stAdd(body, card('이렇게 이해했습니다', `${facts.length}줄`, [
+      stEl('div', { class: 'dst-mu', text: '틀린 줄은 고치거나 지우세요. 지어낸 줄은 「내가 정할게」로 직접 정할 수 있습니다. 바꾼 내용은 다음 초안 고칠 때 반영됩니다.' }),
+      stEl('div', { class: 'dst-mu', text: '재료에서 확인된 것 · 내가 정한 것' }),
+      ...(known.length ? known.map(([f, i]) => row(f, i)) : [stEl('div', { class: 'dst-mu', text: '(없음)' })]),
+      stEl('div', { class: 'dst-mu', text: '드라마투르그가 지어낸 것' }),
+      ...(inv.length ? inv.map(([f, i]) => row(f, i)) : [stEl('div', { class: 'dst-mu', text: '(없음)' })]),
+      stBtn('＋ 사실 더 적기', () => { facts.push({ text: '', kind: 'author', source: 'author' }); s.facts = facts; editFact = facts.length - 1; render(); }, { sm: true }),
+    ]));
+    stAdd(body, draftPeek(s));
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: '여기서는 모델을 부르지 않습니다.' }), stBtn('질문으로', () => { s.stage = Math.max(s.stage || 3, 4); view = 4; persist(); render(); }, { pr: true }));
+  }
+
+  const draftPeek = (s) => {
+    const d = s.draft || {};
+    const det = stEl('details', {}, [stEl('summary', { class: 'dst-mu', style: 'cursor:pointer', text: `지금 초안 보기 · ${d.name || ''}` })]);
+    const lines = s.kind === 'setting' ? [['키워드', (d.keys || []).join(', ')], ['본문', d.content]] : [['설명', d.description], ['성격', d.personality], ['말투 예시', d.examples]];
+    for (const [k, v] of lines) stAdd(det, stEl('div', { class: 'dst-mu', style: 'margin-top:6px;font-weight:600', text: k }), stEl('div', { style: 'white-space:pre-wrap;font-size:12px', text: v || '(비어 있음)' }));
+    return stEl('div', { class: 'dst-card' }, [det]);
+  };
+
+  // ④ 질문 --------------------------------------------------------------------
+  function viewQuestions(body, foot, s) {
+    const qa = s.qa || (s.qa = []);
+    const open = qa.map((x, i) => [x, i]).filter(([x]) => !x.a && !x.skipped);
+    const done = qa.filter((x) => x.a || x.skipped);
+    stAdd(body, stEl('div', { class: 'dst-row' }, [stEl('b', { text: '몇 가지 질문' }), stEl('span', { class: 'dst-sp', style: 'flex:1' }),
+      s.enough ? stEl('span', { class: 'dst-ok', text: '✓ 이 정도면 저장해도 충분해요' }) : stEl('span', { class: 'dst-mu', text: `답한 질문 ${done.length}개` })]));
+    if (!open.length) stAdd(body, stEl('div', { class: 'dst-card' }, [stEl('div', { class: 'dst-mu', text: '지금 남은 질문이 없습니다. 「더 물어봐」를 누르면 지금 초안에서 약한 곳을 다시 찾아 묻습니다(모델 1회).' })]));
+    const drafts = new Map();
+    for (const [x, i] of open) {
+      const ta = stEl('textarea', { value: x.draftA || '', placeholder: '편하게 적어 주세요. 비워 두고 「건너뛰기」하면 드라마투르그가 정합니다.', oninput: (e) => { x.draftA = e.target.value; } });
+      drafts.set(i, ta);
+      const o = opts[i];
+      stAdd(body, stEl('div', { class: 'dst-card' }, [
+        stEl('div', { class: 'dst-q', text: x.q }), ta,
+        stEl('div', { class: 'dst-row' }, [
+          stBtn('💡 방향 추천', async () => { const r = await runStep('suggest', { question: x.q }); if (r) { opts[i] = { kind: '방향', list: r.options }; render(); } }, { sm: true, title: '이 질문에 갈 수 있는 방향 3개(모델 1회)' }),
+          stBtn('✨ 내 답 다듬기', async () => { if (!ta.value.trim()) { say('먼저 대강이라도 적어 주세요.', true); render(); return; } const r = await runStep('enhance', { question: x.q, answer: ta.value }); if (r) { opts[i] = { kind: '다듬은 답', list: r.options }; render(); } }, { sm: true, title: '적은 답을 3가지로 다듬기(모델 1회)' }),
+          stEl('span', { style: 'flex:1' }),
+          stBtn('건너뛰기', () => { x.skipped = true; x.draftA = ''; persist(); render(); }, { sm: true }),
+        ]),
+        o ? stEl('div', { style: 'display:flex;flex-direction:column;gap:4px' }, [stEl('div', { class: 'dst-mu', text: `${o.kind} · 눌러서 답 칸에 넣기` }),
+          ...o.list.map((t) => stEl('button', { type: 'button', class: 'dst-btn sm dst-opt', text: t, onclick: () => { x.draftA = t; delete opts[i]; render(); } }))]) : null,
+      ]));
+    }
+    if (done.length) {
+      const det = stEl('details', {}, [stEl('summary', { class: 'dst-mu', style: 'cursor:pointer', text: `지난 질문 ${done.length}개` })]);
+      for (const x of done) stAdd(det, stEl('div', { class: 'dst-mu', style: 'margin-top:4px', text: `Q. ${x.q} → ${x.skipped ? '(건너뜀)' : x.a}` }));
+      stAdd(body, stEl('div', { class: 'dst-card' }, [det]));
+    }
+    stAdd(body, draftPeek(s));
+    const answerAll = () => { for (const [x, i] of open) { const v = drafts.get(i)?.value.trim(); if (v) { x.a = v; x.skipped = false; } delete x.draftA; } };
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: open.length ? '답한 만큼 초안을 고칩니다 · 모델 1회' : '모델 1회' }),
+      stBtn('완성으로', () => { answerAll(); s.stage = 5; view = 5; persist(); render(); }),
+      stBtn(open.length ? '답하고 초안 고치기' : '더 물어봐', () => { answerAll(); s.stage = 4; runStep('revise'); }, { pr: true }));
+  }
+
+  // ⑤ 완성 --------------------------------------------------------------------
+  function viewFinal(body, foot, s) {
+    const d = s.draft || (s.draft = {});
+    if (s.savedAs) stAdd(body, stEl('div', { class: 'dst-msg ok', text: `저장했습니다: ${s.savedAs.type === 'card' ? '캐릭터 카드' : '로어북 항목'} 「${s.savedAs.name}」. 고쳐서 한 번 더 저장하면 새로 하나 더 만듭니다.` }));
+    const field = (label, key, multi = true, h = 90) => {
+      const v = key === 'keys' ? (d.keys || []).join(', ') : d[key] || '';
+      const cnt = stEl('span', { class: 'dst-r', text: `${stNum([...v].length)}자` });
+      const input = multi
+        ? stEl('textarea', { value: v, style: `min-height:${h}px`, oninput: (e) => { d[key] = e.target.value; cnt.textContent = `${stNum([...e.target.value].length)}자`; persist(); } })
+        : stEl('input', { type: 'text', value: v, oninput: (e) => { d[key] = key === 'keys' ? e.target.value.split(/[,，]/).map((x) => x.trim()).filter(Boolean) : e.target.value; persist(); } });
+      return stEl('div', { class: 'dst-card' }, [stEl('h4', {}, [label, multi ? cnt : null]), input]);
+    };
+    if (s.kind === 'setting') stAdd(body, field('이름', 'name', false), field('키워드 (쉼표로 나눔)', 'keys', false), field('본문', 'content', true, 160));
+    else stAdd(body, field('이름', 'name', false), field('설명', 'description', true, 150), field('성격', 'personality'), field('말투 예시', 'examples', true, 100));
+    if (s.versions?.length) {
+      const vs = stEl('select', {}, [stEl('option', { value: '', text: `이전 판 ${s.versions.length}개…` }), ...s.versions.map((v, i) => stEl('option', { value: String(i), text: `${i + 1}판 · ${new Date(v.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}` }))].reverse());
+      stAdd(body, stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '되돌리기' }), vs, stBtn('이 판으로', async () => {
+        const v = s.versions[Number(vs.value)];
+        if (!v || !(await confirm('이전 판으로', '지금 칸의 글을 고른 판으로 바꿉니다. 지금 글은 이전 판으로 남습니다.', '바꾸기'))) return;
+        s.versions.push({ at: Date.now(), draft: s.draft }); s.draft = v.draft; persist(); render();
+      }, { sm: true })]));
+    }
+    // 저장할 곳
+    const books = info.allBooks || [];
+    if (s.kind === 'setting' && dest.to === 'card') dest.to = 'book';
+    const radio = (v, t) => stEl('label', {}, [stEl('input', { type: 'radio', name: 'dst-dest', checked: dest.to === v, onchange: () => { dest.to = v; render(); } }), t]);
+    const bookSel = stEl('select', { onchange: (e) => { dest.bookId = e.target.value; render(); } }, [stEl('option', { value: '', text: '로어북 고르기…' }), ...books.map((b) => stEl('option', { value: b.id, text: b.name })), stEl('option', { value: '__new', text: '＋ 새 로어북' })]);
+    bookSel.value = dest.bookId;
+    stAdd(body, card('저장할 곳', '', [
+      s.kind === 'person' ? radio('card', '새 캐릭터 카드') : null,
+      radio('book', s.kind === 'person' ? '로어북 인물 항목' : '로어북 항목'),
+      dest.to === 'book' ? stEl('div', { class: 'dst-row', style: 'padding-left:20px' }, [bookSel,
+        dest.bookId === '__new' ? stEl('input', { type: 'text', value: dest.newBook, placeholder: '새 로어북 이름', oninput: (e) => { dest.newBook = e.target.value; } }) : null]) : null,
+      stEl('div', { class: 'dst-mu', text: s.kind === 'person' ? '캐릭터 카드에는 이름·설명·성격·말투 예시만 들어갑니다(시나리오·첫 메시지 없음).' : '키워드가 대화에 나오면 본문이 들어갑니다.' }),
+    ]));
+    stAdd(foot, stEl('span', { class: 'dst-mu', text: '저장 전에 한 번 더 묻습니다' }), stBtn('질문으로', () => { view = 4; render(); }),
+      stBtn('저장', async () => {
+        if (!String(d.name || '').trim()) { say('이름을 적어 주세요.', true); render(); return; }
+        const to = dest.to === 'card' && s.kind === 'person' ? 'card' : 'book';
+        const newBook = dest.bookId === '__new' ? (dest.newBook.trim() || `${d.name} 설정`) : '';
+        if (to === 'book' && !dest.bookId) { say('저장할 로어북을 골라 주세요.', true); render(); return; }
+        const where = to === 'card' ? '새 캐릭터 카드' : `로어북 「${newBook || books.find((b) => b.id === dest.bookId)?.name}」${newBook ? '(새로 만듦)' : ''}의 항목`;
+        if (!(await confirm('저장', `「${d.name}」을(를) ${where}로 저장합니다.`, '저장'))) return;
+        await persist(true);
+        const r = await call('studioSave', { id: s.id, edits: editsOf(s), dest: { to, bookId: dest.bookId === '__new' ? '' : dest.bookId, newBook } });
+        if (!r.ok) { say(`저장하지 못했습니다: ${r.error}`, true); render(); return; }
+        sess = r.session; info.sessions = r.sessions;
+        if (newBook) { info.allBooks = [...books, { id: r.saved.bookId, name: newBook }]; dest.bookId = r.saved.bookId; }
+        say('');
+        render();
+      }, { pr: true }));
+  }
+
+  // 여는 길 --------------------------------------------------------------------
+  const open = () => { if (panel) { panel.expand?.(); load(); } else ctx.ui.showConfirm?.({ title: '작업실을 열 수 없습니다', message: `도킹 패널을 만들지 못했습니다(권한 「ui_panels」 확인). ${panelError}` }); };
+  let action = null;
+  try {
+    action = ctx.ui.registerInputBarAction?.({ id: 'dramaturg-studio', label: '드라마투르그 작업실', subtitle: '인물·설정 만들기' });
+    action?.onClick(open);
+  } catch {}
+  const offVis = panel?.onVisibilityChange?.((v) => { if (v) load(); });
+  render();
+
+  // 설정 탭의 작업실 칸: 연결 기본값과 도구별 지침(잠금·고쳐 쓰기)
+  function settingsSection() {
+    const box = stEl('div', { style: 'display:flex;flex-direction:column;gap:6px' });
+    let st = null, edit = null;
+    const draw = () => {
+      box.replaceChildren();
+      stAdd(box, stEl('div', { class: 'dmt-row' }, [stBtn('작업실 열기', open, { pr: true }), stEl('span', { class: 'dmt-muted', text: panel ? '오른쪽 패널로 열립니다. 입력창 「부가 기능」에도 있습니다.' : `패널을 만들 수 없습니다: ${panelError}` })]));
+      if (!st) { stAdd(box, stEl('div', { class: 'dmt-muted', text: '불러오는 중…' })); return; }
+      const conn = stEl('select', { onchange: async (e) => { const r = await call('studioSetConnection', { connectionId: e.target.value }); if (r.ok) st.connectionId = r.connectionId; } },
+        [stEl('option', { value: '', text: '기본 연결' }), ...(info?.connections || []).map((c) => stEl('option', { value: c.id, text: `${c.name}${c.model ? ` · ${c.model}` : ''}` }))]);
+      conn.value = st.connectionId || '';
+      stAdd(box, stEl('div', { class: 'dmt-row' }, [stEl('span', { class: 'dmt-muted', text: '새 작업의 기본 연결' }), conn]));
+      for (const kind of ['person', 'setting']) {
+        const custom = st.guides[kind] !== null;
+        const saved = st.guides[kind] ?? st.defaults[kind];
+        const editing = edit?.kind === kind;
+        const ta = stEl('textarea', { value: editing ? edit.text : saved, readOnly: !editing, class: editing ? '' : 'dmt-locked', oninput: (e) => { edit.text = e.target.value; } });
+        const actions = editing
+          ? [stBtn('저장', async () => { const r = await call('studioSetGuide', { kind, text: ta.value }); if (r.ok) { st.guides = r.guides; edit = null; draw(); } }, { pr: true }), stBtn('취소', () => { edit = null; draw(); })]
+          : [stBtn('고쳐 쓰기', () => { edit = { kind, text: saved }; draw(); }), custom ? stBtn('기본값으로 되돌리기', async () => { const r = await call('studioSetGuide', { kind, text: '' }); if (r.ok) { st.guides = r.guides; draw(); } }) : null];
+        stAdd(box, stEl('div', { class: 'dmt-label', text: `${kind === 'person' ? '인물' : '설정'} 지침 · ${editing ? '고치는 중' : custom ? '고친 지침 사용 중' : '기본 · 잠김'}` }), ta, stEl('div', { class: 'dmt-row' }, actions));
+      }
+      stAdd(box, stEl('div', { class: 'dmt-muted', text: '작업실 지침은 작업실 버튼을 누를 때만 모델에 보냅니다. 평소 응답 프롬프트에는 들어가지 않습니다. 출력 틀(JSON) 줄은 지우지 마세요.' }));
+    };
+    draw();
+    (async () => { const r = await call('studioSettings'); if (r.ok) { st = r; if (!info && chatId()) { const i = await call('studioInit'); if (i.ok) info = i; } draw(); } })();
+    return box;
+  }
+
+  return {
+    onChat() { loadedFor = ''; info = null; sess = null; msg = null; if (panel && !panel.isCollapsed?.()) load(); else render(); },
+    open,
+    settingsSection,
+    destroy() { clearTimeout(saveTimer); clearTimeout(measureTimer); offVis?.(); action?.destroy?.(); panel?.destroy?.(); removeStyle?.(); },
+  };
+}
