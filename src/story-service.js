@@ -212,7 +212,7 @@ export function createStory(api, host) {
       return;
     }
     if (saved.type === 'entry' && saved.bookId) {
-      const key = makeKey(kind === 'person' ? 'C' : 'I', saved.name);
+      const key = makeKey(kind === 'person' ? 'C' : saved.group === 'L' ? 'L' : 'I', saved.name);
       const e = await api.world_books.entries.get(saved.id, user);
       if (e && key && !prefixKey(e.key)) await api.world_books.entries.update(saved.id, { key: [...(e.key || []), key] }, user);
       let next = { ...st, keyed: key ? [...st.keyed, { entryId: saved.id, bookId: saved.bookId, key }] : st.keyed };

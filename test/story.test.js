@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normStory, storyPrompt, linkPrompt, parseLoreKeys, wiPlan, parseDigest, parseClassify, bookKeys, mergeKeys, makeKey, sheetEntry, cardSheet } from '../src/story.js';
+import { normStory, storyPrompt, linkPrompt, parseLoreKeys, wiPlan, parseDigest, parseClassify, bookKeys, mergeKeys, makeKey, sheetEntry, cardSheet, nameChar } from '../src/story.js';
 import { createService } from '../src/service.js';
 
 test('키워드 이름: 공백과 못 쓰는 글자를 뺀다', () => {
@@ -81,6 +81,17 @@ test('카드 원본 항목: 앱 항목 꼴을 모두 채움', () => {
   assert.equal(e.position, 1);
   assert.match(e.content, /^\[서진 — full sheet\]\n\nDescription:\n설명$/);
   for (const k of ['scan_depth', 'role', 'automation_id']) assert.ok(k in e);
+});
+
+test('카드 원본: 금지 규칙을 싣고 {{char}}를 그 인물 이름으로', () => {
+  const t = cardSheet({ name: '[시험] 서진', description: '{{char}} = 기사. {{user}}의 호위', personality: '<BOT>: $& "네."', post_history_instructions: '{{original}}\nNever lets {{ Char }} beg.', scenario: '{{charName}}의 방' });
+  assert.ok(t.includes('Rules for this character:\nNever lets 서진 beg.'));
+  assert.ok(t.includes('서진 = 기사. {{user}}의 호위') && t.includes('서진: $& "네."') && t.includes('서진의 방'));
+  assert.ok(!/\{\{\s*(char|original)/i.test(t));
+  assert.ok(!cardSheet({ name: '서진', description: 'x', post_history_instructions: ' ' }).includes('Rules for'));
+  assert.ok(cardSheet({ name: '서진', scenario: '가'.repeat(13000), post_history_instructions: 'Never x.' }).includes('Never x.'), '시나리오가 길어도 규칙은 안 잘림');
+  assert.equal(nameChar('{{char}} {{charDescription}}', 'A$1'), 'A$1 {{charDescription}}');
+  assert.equal(nameChar('{{char}}', ''), '{{char}}');
 });
 
 // ── 서비스 흐름 ──────────────────────────────────────────────────────────────
@@ -213,4 +224,16 @@ test('키워드 이름: 대괄호 꼬리표와 괄호 글자를 뺀다', () => {
   assert.equal(makeKey('I', '「원전의 왕」'), 'I_원전의왕');
   assert.equal(makeKey('C', '[보른]'), 'C_보른');
   assert.equal(normStory({ cast: [{ charId: 'a1', name: '[시험] 하윤', key: 'C_[시험]하윤' }] }).cast[0].key, 'C_하윤');
+});
+
+test('작업실에서 저장한 장소는 L_, 정보는 I_ 키워드로 잇는다', async () => {
+  const api = storyApi();
+  api.world_books.entries.create = async (bookId, input) => { const e = { id: `n${api.entries[bookId].length}`, world_book_id: bookId, ...input }; api.entries[bookId].push(e); return e; };
+  const s = createService(api);
+  await run(s, 'storySave', { story: { on: true } });
+  for (const [name, group, key] of [['회색 등대', 'L', 'L_회색등대'], ['등대 화재', 'I', 'I_등대화재']]) {
+    const { session } = await run(s, 'studioNew', { edits: { kind: 'setting', target: name, final: { name, group, keys: [name], content: 'type=x' } } });
+    await run(s, 'studioSave', { id: session.id, dest: { to: 'book', bookId: 'w3' } });
+    assert.deepEqual(api.entries.w3.at(-1).key, [name, key]);
+  }
 });

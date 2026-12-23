@@ -1333,7 +1333,12 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
     } else {
       finalBox.push(staleNote);
       if (isP) finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, 'description', 'description', { h: 200, onEdit: retok }), field(f, 'personality', 'personality', { h: 140, onEdit: retok }), field(f, '금지 규칙 (post-history)', 'post_history', { h: 50, onEdit: retok }));
-      else finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, '키워드 (한국어, 쉼표로 나눔)', 'keys', { multi: false }), field(f, 'content', 'content', { h: 150, onEdit: retok }));
+      else {
+        const group = stEl('select', { onchange: (e) => { f.group = e.target.value; persist(); } }, [stEl('option', { value: 'L', text: '장소 (L_)' }), stEl('option', { value: 'I', text: '정보 (I_) · 조직, 물건, 규칙, 사건' })]);
+        group.value = f.group === 'L' ? 'L' : 'I';
+        finalBox.push(stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '이야기 구성 분류' }), group]));
+      }
+      if (!isP) finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, '키워드 (한국어, 쉼표로 나눔)', 'keys', { multi: false }), field(f, 'content', 'content', { h: 150, onEdit: retok }));
       if (isP && (s.finalDialogue || f.dialogue)) finalBox.push(field(f, '예시 대화 (mes_example)', 'dialogue', { h: 100 }));
     }
     if (isP) finalBox.push(stEl('label', {}, [stEl('input', { type: 'checkbox', checked: !!s.finalDialogue, onchange: (e) => { s.finalDialogue = e.target.checked; persist(); } }), '압축할 때 예시 대화(mes_example)도 만들기 · 기본은 말투 예시만']));
@@ -1563,6 +1568,13 @@ export const keyName = (name) => {
   const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').replace(KEY_DROP, '');
   return (bare || raw.replace(KEY_DROP, '')).slice(0, 40);
 };
+// 글 속 {{char}}를 그 인물의 이름으로. 앱에 맡기면 채팅을 연 카드의 이름이 된다.
+export const nameChar = (text, name) => {
+  const raw = String(name || '').trim();
+  const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').trim() || raw;
+  const src = String(text ?? '');
+  return bare ? src.replace(/\{\{\s*char(?:name)?\s*\}\}|<(?:char|bot)>/gi, () => bare) : src;
+};
 export const makeKey = (kind, name) => (KINDS[kind] && keyName(name) ? `${kind}_${keyName(name)}` : '');
 export const prefixKey = (keys) => (Array.isArray(keys) ? keys : []).map((k) => String(k || '').trim()).find((k) => KEY_RE.test(k)) || '';
 
@@ -1662,10 +1674,12 @@ export function wiPlan(entries, bookIds, keys) {
 }
 
 // 카드 원본 → 이번 생성 전용 로어북 항목 내용
+// post_history(금지 규칙)도 싣는다. {{original}}은 앱에서 카드 설명 전체가 되므로 뺀다.
 export function cardSheet(card) {
   const parts = [`[${card?.name || ''} — full sheet]`];
-  for (const [label, v] of [['Description', card?.description], ['Personality', card?.personality], ['Scenario', card?.scenario]]) {
-    const t = String(v || '').trim();
+  const rules = String(card?.post_history_instructions || '').replace(/\{\{\s*original\s*\}\}/gi, '');
+  for (const [label, v] of [['Description', card?.description], ['Personality', card?.personality], ['Rules for this character', rules], ['Scenario', card?.scenario]]) {
+    const t = nameChar(v, card?.name).trim();
     if (t) parts.push(`${label}:\n${t}`);
   }
   return parts.join('\n\n').slice(0, 12000);

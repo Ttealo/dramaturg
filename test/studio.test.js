@@ -141,6 +141,7 @@ test('작업실 흐름: 세션 → 재기 → 초안 → 고쳐 쓰기 → 저�
   const { session: s2 } = await s.run({ type: 'studioNew', chatId: 'c1', edits: { kind: 'setting', target: '열람실', draft: { name: '열람실', keys: ['열람실'], content: '조용한 곳' }, final: { name: '열람실', keys: ['열람실', '3층'], content: 'type=reading room\nrules=silence' } } }, 'me');
   const sv2 = await s.run({ type: 'studioSave', chatId: 'c1', id: s2.id, dest: { to: 'book', newBook: '새 책' } }, 'me');
   assert.equal(sv2.saved.bookId, 'wb9');
+  assert.equal(sv2.saved.group, 'I', '분류가 없으면 정보');
   assert.deepEqual(api.created.entries[0].key, ['열람실', '3층']);
   assert.equal(api.created.entries[0].content, 'type=reading room\nrules=silence');
   const list = await s.run({ type: 'studioInit', chatId: 'c1' }, 'me');
@@ -158,6 +159,10 @@ test('압축 지침: 영문·성인 칸', () => {
   const p = studioPrompt({ kind: 'person', step: 'compress', guide: g, session: { draft: { name: '미나' } }, dialogue: true });
   assert.ok(p[1].content.includes('Also write dialogue'));
   assert.equal(normFinal('person', { description: 'd', extra: 'x' }).post_history, '');
+  assert.equal(normFinal('setting', { name: '등대', group: 'l' }).group, 'L');
+  assert.equal(normFinal('setting', { name: '조합', group: 'L|I' }).group, 'I');
+  assert.equal(personEntryText({ name: '미나', description: '{{char}} = 사서' }), '미나 = 사서');
+  assert.ok(DEFAULT_STUDIO_GUIDES.settingFinal.includes('"group":"L|I"'));
   assert.equal(personEntryText({ description: 'a', personality: 'b', post_history: 'Never c.' }), 'a\nb\nNever c.');
   assert.ok(roughTokens('hello world') < roughTokens('안녕하세요반가워요'));
 });

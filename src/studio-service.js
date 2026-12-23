@@ -305,7 +305,7 @@ export function createStudio(api, host = {}) {
       ? { key: [d.name], content: personEntryText(d), comment: d.name }
       : { key: d.keys?.length ? d.keys : [d.name], content: d.content, comment: d.name };
     const e = await api.world_books.entries.create(bookId, entry, user);
-    return { type: 'entry', id: e?.id || '', bookId, name: d.name };
+    return { type: 'entry', id: e?.id || '', bookId, name: d.name, ...(s.kind === 'setting' ? { group: d.group === 'L' ? 'L' : 'I' } : {}) };
   }
 
   // 요청 ----------------------------------------------------------------------

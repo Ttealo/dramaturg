@@ -1,5 +1,7 @@
 // 드라마투르그 작업실 · 순수 함수(지침 기본값, 재료 글, 프롬프트, 응답 읽기). 앱 API는 쓰지 않는다.
 
+import { nameChar } from './story.js';
+
 export const STUDIO_KINDS = { person: '인물', setting: '설정' };
 export const STUDIO_MAX_MATERIAL = 120000; // 한 번에 보낼 재료 글자 수 상한
 export const STUDIO_MAX_SESSIONS = 20;     // 채팅마다 세션 수
@@ -87,9 +89,10 @@ Rules:
 - Facts of kind "author" must survive. Add no new facts.
 - No events in progress, no instructions to the narrator.
 - keys: 3–6 Korean trigger words (name, short forms, common spellings).
+- group: L when the entry is a place or region, otherwise I (organization, item, rule, event).
 - Target: content ≈ 80–200 tokens.
 ${FINAL_RULE}
-{"name":"","keys":[""],"content":""}`,
+{"name":"","group":"L|I","keys":[""],"content":""}`,
 };
 
 // 본문만: 쌍태그 블록과 HUD 줄(기호로 시작하는 줄)을 뺀다.
@@ -201,7 +204,7 @@ export function normResult(kind, obj = {}) {
 
 // 압축본
 export function normFinal(kind, f = {}) {
-  if (kind === 'setting') return normDraft('setting', f);
+  if (kind === 'setting') return { ...normDraft('setting', f), group: String(f.group || '').trim().toUpperCase() === 'L' ? 'L' : 'I' };
   return { name: str(f.name, 200).trim(), description: str(f.description), personality: str(f.personality), post_history: str(f.post_history, 4000), dialogue: str(f.dialogue) };
 }
 // 대략의 토큰 수: 한글은 1.6자, 나머지는 4자에 1토큰으로 어림
@@ -220,7 +223,7 @@ export const mesExample = (examples) => {
 };
 
 // 로어북 인물 항목 본문
-export const personEntryText = (f) => [f.description, f.personality, f.post_history].map((x) => String(x || '').trim()).filter(Boolean).join('\n');
+export const personEntryText = (f) => [f.description, f.personality, f.post_history].map((x) => nameChar(x, f.name).trim()).filter(Boolean).join('\n');
 
 // 전개 점검 ---------------------------------------------------------------------
 export const CHECK_FOCUS = { drag: '늘어짐', ooc: '인물이 캐릭터를 벗어남', conflict: '설정 충돌', stuck: '다음 전개 막힘' };

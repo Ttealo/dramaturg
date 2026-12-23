@@ -636,6 +636,7 @@ export function parseViewers(text) {
 
 // 드라마투르그 작업실 · 순수 함수(지침 기본값, 재료 글, 프롬프트, 응답 읽기). 앱 API는 쓰지 않는다.
 
+
 export const STUDIO_KINDS = { person: '인물', setting: '설정' };
 export const STUDIO_MAX_MATERIAL = 120000; // 한 번에 보낼 재료 글자 수 상한
 export const STUDIO_MAX_SESSIONS = 20;     // 채팅마다 세션 수
@@ -723,9 +724,10 @@ Rules:
 - Facts of kind "author" must survive. Add no new facts.
 - No events in progress, no instructions to the narrator.
 - keys: 3–6 Korean trigger words (name, short forms, common spellings).
+- group: L when the entry is a place or region, otherwise I (organization, item, rule, event).
 - Target: content ≈ 80–200 tokens.
 ${FINAL_RULE}
-{"name":"","keys":[""],"content":""}`,
+{"name":"","group":"L|I","keys":[""],"content":""}`,
 };
 
 // 본문만: 쌍태그 블록과 HUD 줄(기호로 시작하는 줄)을 뺀다.
@@ -837,7 +839,7 @@ export function normResult(kind, obj = {}) {
 
 // 압축본
 export function normFinal(kind, f = {}) {
-  if (kind === 'setting') return normDraft('setting', f);
+  if (kind === 'setting') return { ...normDraft('setting', f), group: String(f.group || '').trim().toUpperCase() === 'L' ? 'L' : 'I' };
   return { name: str(f.name, 200).trim(), description: str(f.description), personality: str(f.personality), post_history: str(f.post_history, 4000), dialogue: str(f.dialogue) };
 }
 // 대략의 토큰 수: 한글은 1.6자, 나머지는 4자에 1토큰으로 어림
@@ -856,7 +858,7 @@ export const mesExample = (examples) => {
 };
 
 // 로어북 인물 항목 본문
-export const personEntryText = (f) => [f.description, f.personality, f.post_history].map((x) => String(x || '').trim()).filter(Boolean).join('\n');
+export const personEntryText = (f) => [f.description, f.personality, f.post_history].map((x) => nameChar(x, f.name).trim()).filter(Boolean).join('\n');
 
 // 전개 점검 ---------------------------------------------------------------------
 export const CHECK_FOCUS = { drag: '늘어짐', ooc: '인물이 캐릭터를 벗어남', conflict: '설정 충돌', stuck: '다음 전개 막힘' };
@@ -1281,7 +1283,7 @@ export function createStudio(api, host = {}) {
       ? { key: [d.name], content: personEntryText(d), comment: d.name }
       : { key: d.keys?.length ? d.keys : [d.name], content: d.content, comment: d.name };
     const e = await api.world_books.entries.create(bookId, entry, user);
-    return { type: 'entry', id: e?.id || '', bookId, name: d.name };
+    return { type: 'entry', id: e?.id || '', bookId, name: d.name, ...(s.kind === 'setting' ? { group: d.group === 'L' ? 'L' : 'I' } : {}) };
   }
 
   // 요청 ----------------------------------------------------------------------
@@ -1468,6 +1470,13 @@ export const keyName = (name) => {
   const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').replace(KEY_DROP, '');
   return (bare || raw.replace(KEY_DROP, '')).slice(0, 40);
 };
+// 글 속 {{char}}를 그 인물의 이름으로. 앱에 맡기면 채팅을 연 카드의 이름이 된다.
+export const nameChar = (text, name) => {
+  const raw = String(name || '').trim();
+  const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').trim() || raw;
+  const src = String(text ?? '');
+  return bare ? src.replace(/\{\{\s*char(?:name)?\s*\}\}|<(?:char|bot)>/gi, () => bare) : src;
+};
 export const makeKey = (kind, name) => (KINDS[kind] && keyName(name) ? `${kind}_${keyName(name)}` : '');
 export const prefixKey = (keys) => (Array.isArray(keys) ? keys : []).map((k) => String(k || '').trim()).find((k) => KEY_RE.test(k)) || '';
 
@@ -1567,10 +1576,12 @@ export function wiPlan(entries, bookIds, keys) {
 }
 
 // 카드 원본 → 이번 생성 전용 로어북 항목 내용
+// post_history(금지 규칙)도 싣는다. {{original}}은 앱에서 카드 설명 전체가 되므로 뺀다.
 export function cardSheet(card) {
   const parts = [`[${card?.name || ''} — full sheet]`];
-  for (const [label, v] of [['Description', card?.description], ['Personality', card?.personality], ['Scenario', card?.scenario]]) {
-    const t = String(v || '').trim();
+  const rules = String(card?.post_history_instructions || '').replace(/\{\{\s*original\s*\}\}/gi, '');
+  for (const [label, v] of [['Description', card?.description], ['Personality', card?.personality], ['Rules for this character', rules], ['Scenario', card?.scenario]]) {
+    const t = nameChar(v, card?.name).trim();
     if (t) parts.push(`${label}:\n${t}`);
   }
   return parts.join('\n\n').slice(0, 12000);
@@ -1897,7 +1908,7 @@ export function createStory(api, host) {
       return;
     }
     if (saved.type === 'entry' && saved.bookId) {
-      const key = makeKey(kind === 'person' ? 'C' : 'I', saved.name);
+      const key = makeKey(kind === 'person' ? 'C' : saved.group === 'L' ? 'L' : 'I', saved.name);
       const e = await api.world_books.entries.get(saved.id, user);
       if (e && key && !prefixKey(e.key)) await api.world_books.entries.update(saved.id, { key: [...(e.key || []), key] }, user);
       let next = { ...st, keyed: key ? [...st.keyed, { entryId: saved.id, bookId: saved.bookId, key }] : st.keyed };

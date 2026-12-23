@@ -698,7 +698,12 @@ export function setupStudio(ctx, { call, getChatId, onNotes, onChanged }) {
     } else {
       finalBox.push(staleNote);
       if (isP) finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, 'description', 'description', { h: 200, onEdit: retok }), field(f, 'personality', 'personality', { h: 140, onEdit: retok }), field(f, '금지 규칙 (post-history)', 'post_history', { h: 50, onEdit: retok }));
-      else finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, '키워드 (한국어, 쉼표로 나눔)', 'keys', { multi: false }), field(f, 'content', 'content', { h: 150, onEdit: retok }));
+      else {
+        const group = stEl('select', { onchange: (e) => { f.group = e.target.value; persist(); } }, [stEl('option', { value: 'L', text: '장소 (L_)' }), stEl('option', { value: 'I', text: '정보 (I_) · 조직, 물건, 규칙, 사건' })]);
+        group.value = f.group === 'L' ? 'L' : 'I';
+        finalBox.push(stEl('div', { class: 'dst-row' }, [stEl('span', { class: 'dst-mu', text: '이야기 구성 분류' }), group]));
+      }
+      if (!isP) finalBox.push(field(f, '이름', 'name', { multi: false }), field(f, '키워드 (한국어, 쉼표로 나눔)', 'keys', { multi: false }), field(f, 'content', 'content', { h: 150, onEdit: retok }));
       if (isP && (s.finalDialogue || f.dialogue)) finalBox.push(field(f, '예시 대화 (mes_example)', 'dialogue', { h: 100 }));
     }
     if (isP) finalBox.push(stEl('label', {}, [stEl('input', { type: 'checkbox', checked: !!s.finalDialogue, onchange: (e) => { s.finalDialogue = e.target.checked; persist(); } }), '압축할 때 예시 대화(mes_example)도 만들기 · 기본은 말투 예시만']));

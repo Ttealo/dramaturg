@@ -19,6 +19,13 @@ export const keyName = (name) => {
   const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').replace(KEY_DROP, '');
   return (bare || raw.replace(KEY_DROP, '')).slice(0, 40);
 };
+// 글 속 {{char}}를 그 인물의 이름으로. 앱에 맡기면 채팅을 연 카드의 이름이 된다.
+export const nameChar = (text, name) => {
+  const raw = String(name || '').trim();
+  const bare = raw.replace(/\[[^\]]*\]|【[^】]*】/g, '').trim() || raw;
+  const src = String(text ?? '');
+  return bare ? src.replace(/\{\{\s*char(?:name)?\s*\}\}|<(?:char|bot)>/gi, () => bare) : src;
+};
 export const makeKey = (kind, name) => (KINDS[kind] && keyName(name) ? `${kind}_${keyName(name)}` : '');
 export const prefixKey = (keys) => (Array.isArray(keys) ? keys : []).map((k) => String(k || '').trim()).find((k) => KEY_RE.test(k)) || '';
 
@@ -118,10 +125,12 @@ export function wiPlan(entries, bookIds, keys) {
 }
 
 // 카드 원본 → 이번 생성 전용 로어북 항목 내용
+// post_history(금지 규칙)도 싣는다. {{original}}은 앱에서 카드 설명 전체가 되므로 뺀다.
 export function cardSheet(card) {
   const parts = [`[${card?.name || ''} — full sheet]`];
-  for (const [label, v] of [['Description', card?.description], ['Personality', card?.personality], ['Scenario', card?.scenario]]) {
-    const t = String(v || '').trim();
+  const rules = String(card?.post_history_instructions || '').replace(/\{\{\s*original\s*\}\}/gi, '');
+  for (const [label, v] of [['Description', card?.description], ['Personality', card?.personality], ['Rules for this character', rules], ['Scenario', card?.scenario]]) {
+    const t = nameChar(v, card?.name).trim();
     if (t) parts.push(`${label}:\n${t}`);
   }
   return parts.join('\n\n').slice(0, 12000);
