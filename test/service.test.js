@@ -336,3 +336,18 @@ test('시청자 채팅: n턴마다 지침, 지난 응답의 채팅은 빼고, �
   ]);
   assert.equal((await s.run({ type: 'setChat', chatId: 'c1', viewers: null }, 'me')).chatViewers, null);
 });
+
+test('쓸 수 없는 태그 이름은 저장·보관함·가져오기에서 막는다', async () => {
+  const s = createService(fakeApi());
+  const set = (tag) => ({ name: `묶음 ${tag}`, components: [{ tag, kind: 'card', source: 'inline', code: 'function A() { return null; }' }], guides: [] });
+  for (const tag of ['My-Tag', '1Tag', '상태창', '']) {
+    await assert.rejects(s.run({ type: 'saveSet', set: set(tag) }, 'me'), /1번째 컴포넌트: 태그 이름은 영문/, tag);
+    await assert.rejects(s.run({ type: 'saveJsx', jsx: { tag, code: 'x' } }, 'me'), /태그 이름은 영문/, tag);
+  }
+  for (const tag of ['check', 'Dice', 'lore', 'Viewers']) {
+    await assert.rejects(s.run({ type: 'saveSet', set: set(tag) }, 'me'), /드라마투르그가 쓰는 이름/, tag);
+    await assert.rejects(s.run({ type: 'saveJsx', jsx: { tag, code: 'x' } }, 'me'), /드라마투르그가 쓰는 이름/, tag);
+  }
+  await assert.rejects(s.run({ type: 'importSet', file: { format: 'dramaturg-set', set: set('My-Tag') } }, 'me'), /태그 이름은 영문/);
+  assert.equal((await s.run({ type: 'saveSet', set: set('My_Tag2') }, 'me')).set.components[0].tag, 'My_Tag2');
+});

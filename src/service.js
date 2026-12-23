@@ -24,7 +24,12 @@ const MAX_JSX = 100;
 const MAX_ITEMS = 20; // 묶음 하나의 컴포넌트·지침 수
 const MAX_NAME = 60;
 const MAX_EXAMPLES = 50000; // 예시 호출(화면 미리 보기용, 프롬프트에 안 들어감)
-const RESERVED_TAG = /^(check|dice)$/i;
+const RESERVED_TAG = /^(check|dice|lore|viewers)$/i;
+// 태그 이름 = 코드의 함수 이름이라 -는 쓸 수 없다. 저장할 때만 막는다(예전에 저장한 것은 그대로 읽는다).
+function checkTag(tag, where = '') {
+  if (!TAG_NAME_RE.test(tag) || tag.includes('-')) throw new Error(`${where}태그 이름은 영문으로 시작하고 영문·숫자·_만 씁니다(40자까지). 코드의 함수 이름과 같아야 합니다.`);
+  if (RESERVED_TAG.test(tag)) throw new Error(`${where}「${tag}」는 드라마투르그가 쓰는 이름입니다. 다른 이름을 써 주세요.`);
+}
 
 export function createService(api) {
   const studio = createStudio(api, { tuneTargets, tuneWrite, onSaved: (chatId, saved, kind, user) => story.onStudioSaved(chatId, saved, kind, user) });
@@ -498,8 +503,7 @@ export function createService(api) {
         const x = payload.jsx || {};
         const id = validId(x.id) && c.jsx.has(x.id) ? x.id : newId('j');
         const tag = String(x.tag || '').trim();
-        if (!TAG_NAME_RE.test(tag)) throw new Error('태그 이름은 영문으로 시작하고 영문·숫자·_·-만 씁니다(40자까지).');
-        if (RESERVED_TAG.test(tag)) throw new Error('check·dice는 드라마투르그가 쓰는 이름입니다.');
+        checkTag(tag);
         const code = String(x.code || '');
         if (code.length > MAX_CODE) throw new Error(`코드는 ${MAX_CODE}자까지입니다.`);
         if (!c.jsx.has(id) && c.settings.jsx.length >= MAX_JSX) throw new Error(`보관함은 ${MAX_JSX}개까지입니다.`);
@@ -655,8 +659,7 @@ export function createService(api) {
         if (!j) throw new Error(`${i + 1}번째 컴포넌트: 연결할 JSX를 보관함에서 골라 주세요.`);
         tag = j.tag;
       }
-      if (!TAG_NAME_RE.test(tag)) throw new Error(`${i + 1}번째 컴포넌트: 태그 이름은 영문으로 시작하고 영문·숫자·_·-만 씁니다.`);
-      if (RESERVED_TAG.test(tag)) throw new Error('check·dice는 드라마투르그가 쓰는 이름입니다.');
+      checkTag(tag, `${i + 1}번째 컴포넌트: `);
       if (seen.has(tag.toLowerCase())) throw new Error(`「${tag}」 태그가 이 묶음에 두 번 있습니다.`);
       seen.add(tag.toLowerCase());
       const code = source === 'inline' ? String(k.code || '') : '';
