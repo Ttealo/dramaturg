@@ -36,3 +36,13 @@ test('dist/frontend.js: 불러오기', async () => {
   const m = await import('../dist/frontend.js');
   assert.equal(typeof m.setup, 'function');
 });
+
+test('현재 채팅: 다른 탭·기기의 전환 값보다 이 화면의 채팅을 쓴다', async () => {
+  const { currentChatId } = await import('../dist/frontend.js');
+  const at = (chatId) => ({ getActiveChat: () => ({ chatId, characterId: null }) });
+  assert.equal(currentChatId(at('here'), null), 'here');      // 다른 곳에서 홈으로 나감
+  assert.equal(currentChatId(at('here'), 'other'), 'here');   // 다른 곳에서 다른 채팅을 엶
+  assert.equal(currentChatId(at(null), 'other'), null);       // 이 화면은 홈
+  assert.equal(currentChatId({}, 'c1'), 'c1');                // 알려 주지 않는 앱
+  assert.equal(currentChatId({ getActiveChat() { throw new Error('off'); } }, 'c1'), 'c1');
+});

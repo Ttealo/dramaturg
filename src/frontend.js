@@ -103,6 +103,16 @@ function bytesToB64(bytes) {
 const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
 const keyHash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; return h.toString(36); };
 
+// 이 화면에서 실제로 열린 채팅. CHAT_SWITCHED는 같은 계정의 다른 탭·기기에서 바뀐 것까지 모두 오므로
+// 이벤트에 든 값은 앱이 현재 채팅을 알려 주지 못할 때(fallback)만 쓴다.
+export function currentChatId(ctx, fallback = null) {
+  try {
+    const active = ctx.getActiveChat?.();
+    if (active) return active.chatId || null;
+  } catch {}
+  return fallback || null;
+}
+
 export function setup(ctx) {
   const tab = ctx.ui.registerDrawerTab({
     id: 'dramaturg', title: '드라마투르그', shortName: '드라마',
@@ -115,8 +125,7 @@ export function setup(ctx) {
   const root = el('div', { class: 'dmt-root' });
   tab.root.append(root);
 
-  let chatId = null;
-  try { chatId = ctx.getActiveChat?.()?.chatId || null; } catch {}
+  let chatId = currentChatId(ctx);
   let data = null;
   let judgmentDraft = null;
   let setDraft = null, setOrig = '';   // 고치는 중인 묶음
@@ -1133,13 +1142,16 @@ export function setup(ctx) {
   const observer = new MutationObserver(() => {
     if (scanQueued) return;
     scanQueued = true;
-    requestAnimationFrame(() => { scanQueued = false; scan(); });
+    requestAnimationFrame(() => { scanQueued = false; syncChat(); scan(); });
   });
   observer.observe(document.body, { childList: true, subtree: true });
 
   // 채팅 전환·생성 끝 ------------------------------------------------------------
-  const offSwitch = ctx.events.on('CHAT_SWITCHED', (p) => {
-    chatId = p?.chatId || null;
+  // 확장이 채팅보다 먼저 켜지면 처음에는 채팅이 비어 있으므로, 화면이 바뀔 때마다 다시 맞춘다.
+  function syncChat(fallback = chatId) {
+    const next = currentChatId(ctx, fallback);
+    if (next === chatId) return;
+    chatId = next;
     data = null; status = { text: '', error: false };
     diceCache.clear();
     render();
@@ -1147,9 +1159,10 @@ export function setup(ctx) {
     studio.onChat();
     viewers.onChat();
     storyUi.onChat();
-  });
+  }
+  const offSwitch = ctx.events.on('CHAT_SWITCHED', (p) => syncChat(p?.chatId || null));
   const offGen = ctx.events.on?.('GENERATION_ENDED', () => { diceCache.clear(); setTimeout(scan, 300); });
-  tab.onActivate?.(() => { if (chatId) load(); });
+  tab.onActivate?.(() => { syncChat(); if (chatId) load(); });
 
   render();
   if (chatId) { load(); storyUi.load().catch(() => {}); }
