@@ -4,7 +4,8 @@ import { VIEWERS_TAG } from './core.js';
 // 응답 속 <viewers> 태그는 메시지에서 떼어 내고(태그 인터셉터), 마지막 응답의 것을 화면 오른쪽 아래 창에 흘려 보여 준다.
 const VW_CSS = `
 :host{all:initial}
-.box{position:fixed;right:16px;bottom:96px;z-index:2147483000;width:300px;max-width:calc(100vw - 32px);display:flex;flex-direction:column;
+/* 자리·크기는 사용자 CSS에서 --dramaturg-viewers-* 로 바꿀 수 있다 */
+.box{position:fixed;right:var(--dramaturg-viewers-right,16px);bottom:var(--dramaturg-viewers-bottom,96px);z-index:2147483000;width:var(--dramaturg-viewers-width,300px);box-sizing:border-box;max-width:calc(100vw - 32px);display:flex;flex-direction:column;
   background:var(--lumiverse-bg-elevated,var(--lumiverse-fill,#1d1d22));color:var(--lumiverse-text,#eee);border:1px solid var(--lumiverse-border,#444);
   border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.35);font:13px/1.45 system-ui,sans-serif;overflow:hidden}
 .head{display:flex;align-items:center;gap:6px;padding:7px 10px;background:var(--lumiverse-fill-subtle,rgba(255,255,255,.04));border-bottom:1px solid var(--lumiverse-border,#444);cursor:pointer;user-select:none}
@@ -12,12 +13,12 @@ const VW_CSS = `
 .live{font-size:10px;font-weight:700;color:#fff;background:#e5484d;border-radius:4px;padding:0 5px}
 .head button{border:0;background:transparent;color:inherit;font:14px/1 system-ui;cursor:pointer;padding:2px 6px;border-radius:6px;opacity:.75}
 .head button:hover{opacity:1;background:rgba(127,127,127,.18)}
-.list{display:flex;flex-direction:column;gap:3px;padding:8px 10px;max-height:300px;overflow-y:auto}
+.list{display:flex;flex-direction:column;gap:3px;padding:8px 10px;max-height:var(--dramaturg-viewers-list,300px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(127,127,127,.45) transparent}
 .ln{word-break:break-word;animation:in .25s ease-out both}
 .ln .nm{font-weight:600;margin-right:6px}
 .don{margin:3px 0;padding:6px 8px;border-radius:8px;background:linear-gradient(90deg,rgba(255,180,0,.22),rgba(255,120,0,.12));border:1px solid rgba(255,170,0,.45)}
 .don .amt{display:block;font-size:11px;font-weight:700;color:#f5a400}
-.mini{position:fixed;right:16px;bottom:96px;z-index:2147483000;border:1px solid var(--lumiverse-border,#444);border-radius:99px;padding:5px 11px;cursor:pointer;
+.mini{position:fixed;right:var(--dramaturg-viewers-right,16px);bottom:var(--dramaturg-viewers-mini-bottom,var(--dramaturg-viewers-bottom,96px));z-index:2147483000;border:1px solid var(--lumiverse-border,#444);border-radius:99px;padding:5px 11px;cursor:pointer;
   background:var(--lumiverse-bg-elevated,var(--lumiverse-fill,#1d1d22));color:var(--lumiverse-text,#eee);font:12px/1.2 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.3)}
 @keyframes in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 `;
@@ -26,7 +27,7 @@ const hue = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.cod
 const won = (n) => `${Number(n).toLocaleString('ko-KR')}원`;
 
 export function setupViewers(ctx, { call, getChatId }) {
-  let host = null, shadow = null, minimized = false, dismissed = null, timer = null, current = null, drawSeq = 0;
+  let host = null, shadow = null, minimized = window.innerWidth < 700 /* 좁은 화면은 본문을 가리지 않게 접어서 시작 */, dismissed = null, timer = null, current = null, drawSeq = 0;
   const keyOf = (v) => `${v.messageId}:${v.swipe}`;
 
   function ensure() {
@@ -57,6 +58,7 @@ export function setupViewers(ctx, { call, getChatId }) {
     ensure();
     const seq = ++drawSeq;
     const style = mk('style', '', VW_CSS);
+    host.setAttribute('data-state', minimized ? 'mini' : 'open');
     if (minimized) {
       const pill = mk('div', 'mini', `📺 시청자 채팅 ${v.lines.length}`);
       pill.title = '펼치기';
