@@ -1025,7 +1025,9 @@ export function setup(ctx) {
           const comp = pickComp(t);
           if (!comp) return null;
           const key = `${CMP_PREFIX}${keyHash(`${comp.id}|${comp.updatedAt}|${p.messageId}|${p.displaySwipeIndex}|${p.fullMatch}`)}`;
+          const isNew = !cmpSlots.has(key);
           cmpSlots.set(key, { comp, fullMatch: p.fullMatch, content: p.content });
+          if (isNew && !heights.has(key) && typical.has(comp.id)) writeHeights();
           return { key, aspectRatio: 4 };
         },
       }, () => {});
@@ -1042,6 +1044,55 @@ export function setup(ctx) {
     applySets(r.sets || []);
   }
 
+  // 그린 높이 기억 --------------------------------------------------------------
+  // 채팅 목록은 화면 밖 메시지를 치웠다가 다시 붙인다. 그때 상태창이 한 박자 늦게 커지면 앱이 스크롤을 되밀고,
+  // 메시지가 또 치워져서 위로 올라가지 못했다. 지난번 높이를 스타일로 미리 잡아 두면 붙는 순간부터 크기가 같다.
+  const heightStyle = document.createElement('style');
+  heightStyle.setAttribute('data-dramaturg-heights', '');
+  document.head?.append(heightStyle);
+  const HEIGHTS_KEY = 'dramaturg:cmp-heights';
+  const HEIGHTS_MAX = 400;
+  const SETTLE_MS = 800; // 이 시간 안에 정해진 높이만 기억한다(사용자가 나중에 펼친 높이는 빼려고)
+  const heights = new Map(); // 표시 칸 key → [폭, 높이]
+  const typical = new Map(); // 컴포넌트 id → 마지막 높이(처음 보는 칸의 어림값)
+  let slotWidth = 0;
+  let heightsSaveT = null;
+  try { for (const [k, v] of JSON.parse(localStorage.getItem(HEIGHTS_KEY) || '[]')) if (Array.isArray(v) && v[0] > 0 && v[1] > 0) { heights.set(k, v); slotWidth = v[0]; } } catch {}
+  function writeHeights() {
+    const rules = [];
+    for (const [k, [w, h]] of heights) if (Math.abs(w - slotWidth) <= 24) rules.push([k, h]);
+    for (const [k, info] of cmpSlots) if (!heights.has(k) && typical.has(info.comp.id)) rules.push([k, typical.get(info.comp.id)]);
+    heightStyle.textContent = rules.filter(([k]) => /^[\w-]+$/.test(k))
+      .map(([k, h]) => `span[data-spindle-tag-display-key="${k}"]{aspect-ratio:auto!important;min-height:${h}px}`).join('\n');
+  }
+  function noteHeight(span, key, compId, h) {
+    const w = Math.round(span.clientWidth);
+    if (!(w > 0) || !(h > 1)) return;
+    typical.set(compId, h);
+    const old = heights.get(key);
+    if (old && old[0] === w && old[1] === h && slotWidth === w) return;
+    slotWidth = w;
+    heights.delete(key); heights.set(key, [w, h]);
+    while (heights.size > HEIGHTS_MAX) heights.delete(heights.keys().next().value);
+    writeHeights();
+    clearTimeout(heightsSaveT);
+    heightsSaveT = setTimeout(() => { try { localStorage.setItem(HEIGHTS_KEY, JSON.stringify([...heights])); } catch {} }, 1000);
+  }
+  writeHeights(); // 저장해 둔 높이를 새로 고침 직후부터 쓴다
+  function watchHeight(span, shadow, key, compId) {
+    const box = shadow.firstElementChild;
+    if (!box || typeof ResizeObserver !== 'function') return () => {};
+    const until = performance.now() + SETTLE_MS;
+    const ro = new ResizeObserver(() => {
+      if (performance.now() > until) { ro.disconnect(); return; }
+      noteHeight(span, key, compId, Math.round(box.offsetHeight));
+    });
+    ro.observe(box);
+    // 자리를 잡은 뒤에는 미리 잡은 높이를 풀어, 접거나 펼치는 대로 따라가게 한다.
+    const t = setTimeout(() => { if (box.offsetHeight > 1) span.style.setProperty('min-height', '0', 'important'); }, 400);
+    return () => { ro.disconnect(); clearTimeout(t); };
+  }
+
   async function mountCmp(span) {
     const key = span.getAttribute('data-spindle-tag-display-key');
     const info = cmpSlots.get(key);
@@ -1049,6 +1100,7 @@ export function setup(ctx) {
     const shadow = span.shadowRoot ?? span.attachShadow({ mode: 'open' });
     if (shadow.__dmtKey === key) return;
     shadow.__dmtKey = key;
+    span.style.removeProperty('min-height');
     // 표시 칸은 비율이 고정이라, 내용 높이를 따르도록 푼다(원문 속성이 그대로면 앱이 되돌리지 않음).
     span.style.aspectRatio = 'auto';
     span.style.height = 'auto';
@@ -1056,7 +1108,9 @@ export function setup(ctx) {
     shadow.replaceChildren();
     const props = parseTag(info.fullMatch, info.comp.tag) || {};
     try {
-      const off = await renderInto(shadow, info.comp, props, info.content);
+      const unmount = await renderInto(shadow, info.comp, props, info.content);
+      const unwatch = watchHeight(span, shadow, key, info.comp.id);
+      const off = () => { unwatch(); unmount(); };
       if (shadow.__dmtKey === key) mounted.set(span, off); else off();
     } catch (e) {
       shadow.replaceChildren(el('div', { style: 'padding:8px 10px;border:1px solid #d9534f;border-radius:8px;color:#d9534f;font:12px/1.5 system-ui', text: `「${info.comp.tag}」를 그리지 못했습니다: ${e?.message || e}` }));
@@ -1103,6 +1157,8 @@ export function setup(ctx) {
 
   return () => {
     observer.disconnect();
+    clearTimeout(heightsSaveT);
+    heightStyle.remove();
     offTag?.(); offLore?.(); offBackend?.(); offSwitch?.(); offGen?.();
     for (const off of tagOffs.values()) { try { off(); } catch {} }
     for (const off of mounted.values()) { try { off(); } catch {} }
